@@ -961,11 +961,103 @@ function nativeArchiveRuntimeManagerHelperIsValid(ast, helperName) {
   return finalExpression?.type === "Identifier" && finalExpression.name === deletedBinding;
 }
 
+// 26.1201 replaced the single/all manager methods with one selection-based method:
+//   deleteArchivedConversations(e){return async function(e,t){
+//     let n=await e.runtime.deleteArchivedThreads(e.hostId,t);
+//     return e.handleThreadDeletion(n.deletedThreadIds),n
+//   }({hostId:this.hostId,runtime:this.runtime,handleThreadDeletion:this.handleThreadDeletion.bind(this)},e)}
+function nativeArchiveSelectionManagerMethodIsValid(method) {
+  const fn = method?.value;
+  if (
+    method?.type !== "MethodDefinition" ||
+    method.kind !== "method" ||
+    fn?.type !== "FunctionExpression" ||
+    fn.params.length !== 1 ||
+    fn.params[0]?.type !== "Identifier" ||
+    fn.body.body.length !== 1 ||
+    fn.body.body[0].type !== "ReturnStatement"
+  ) return false;
+  const call = fn.body.body[0].argument;
+  const helper = call?.callee;
+  if (
+    call?.type !== "CallExpression" ||
+    helper?.type !== "FunctionExpression" ||
+    helper.async !== true ||
+    helper.params.length !== 2 ||
+    helper.params.some((param) => param.type !== "Identifier") ||
+    call.arguments.length !== 2 ||
+    call.arguments[1]?.type !== "Identifier" ||
+    call.arguments[1].name !== fn.params[0].name
+  ) return false;
+  const options = call.arguments[0];
+  if (options?.type !== "ObjectExpression" || options.properties.length !== 3) return false;
+  const handleThreadDeletion = archiveObjectProperty(options, "handleThreadDeletion")?.value;
+  if (
+    !isThisArchiveMember(archiveObjectProperty(options, "hostId")?.value, "hostId") ||
+    !isThisArchiveMember(archiveObjectProperty(options, "runtime")?.value, "runtime") ||
+    handleThreadDeletion?.type !== "CallExpression" ||
+    handleThreadDeletion.callee?.type !== "MemberExpression" ||
+    handleThreadDeletion.callee.property?.name !== "bind" ||
+    !isThisArchiveMember(handleThreadDeletion.callee.object, "handleThreadDeletion") ||
+    handleThreadDeletion.arguments.length !== 1 ||
+    handleThreadDeletion.arguments[0]?.type !== "ThisExpression"
+  ) return false;
+
+  const context = helper.params[0].name;
+  const selection = helper.params[1].name;
+  const [declaration, returned, ...rest] = helper.body.body;
+  if (rest.length > 0 || declaration?.type !== "VariableDeclaration" || declaration.declarations.length !== 1) {
+    return false;
+  }
+  const fetched = declaration.declarations[0];
+  const request = fetched.init?.type === "AwaitExpression" ? fetched.init.argument : null;
+  const isContextMember = (node, name) =>
+    node?.type === "MemberExpression" &&
+    node.object?.type === "Identifier" &&
+    node.object.name === context &&
+    node.property?.name === name;
+  if (
+    fetched.id?.type !== "Identifier" ||
+    request?.type !== "CallExpression" ||
+    request.callee?.type !== "MemberExpression" ||
+    request.callee.property?.name !== "deleteArchivedThreads" ||
+    !isContextMember(request.callee.object, "runtime") ||
+    request.arguments.length !== 2 ||
+    !isContextMember(request.arguments[0], "hostId") ||
+    request.arguments[1]?.type !== "Identifier" ||
+    request.arguments[1].name !== selection
+  ) return false;
+  const deleted = fetched.id.name;
+  const sequence = returned?.type === "ReturnStatement" ? returned.argument : null;
+  if (sequence?.type !== "SequenceExpression" || sequence.expressions.length !== 2) return false;
+  const [notify, result] = sequence.expressions;
+  return (
+    notify?.type === "CallExpression" &&
+    notify.callee?.type === "MemberExpression" &&
+    isContextMember(notify.callee, "handleThreadDeletion") &&
+    notify.arguments.length === 1 &&
+    notify.arguments[0]?.type === "MemberExpression" &&
+    notify.arguments[0].object?.type === "Identifier" &&
+    notify.arguments[0].object.name === deleted &&
+    notify.arguments[0].property?.name === "deletedThreadIds" &&
+    result?.type === "Identifier" &&
+    result.name === deleted
+  );
+}
+
 function nativeArchiveManagerEvidence(ast) {
   const candidates = [];
   const relevantMethods = [];
   walkArchive(ast, (node) => {
     if (node.type !== "ClassBody") return;
+    const selection = node.body.filter(
+      (item) => item.type === "MethodDefinition" && item.kind === "method" && item.key?.name === "deleteArchivedConversations",
+    );
+    if (selection.length > 0) {
+      relevantMethods.push(...selection);
+      if (selection.length === 1 && nativeArchiveSelectionManagerMethodIsValid(selection[0])) candidates.push(node);
+      return;
+    }
     const single = node.body.filter(
       (item) => item.type === "MethodDefinition" && item.kind === "method" && item.key?.name === "deleteArchivedConversation",
     );
@@ -1440,11 +1532,50 @@ function inspectArchiveDataControlsSource(source) {
     ["settings.dataControls.archivedChats.deleteAriaLabel", 0],
     ["thread/delete", 0],
     ["delete-conversation", 0],
+    ["delete-archived-conversations", 0],
   ]);
   const managerCallCounts = {
     deleteArchivedConversation: 0,
     deleteAllArchivedConversations: 0,
+    deleteArchivedConversations: 0,
   };
+  // 26.1201: one selection-based manager call drives single, project, and
+  // delete-all actions. It lives in `R=e=>manager.deleteArchivedConversations(e)`,
+  // which a reachable component hands to useMutation as `{mutationFn:R,…}`.
+  const liveSelectionCalls = [];
+  walkArchiveWithAncestors(ast, (node, ancestors) => {
+    if (
+      node.type !== "CallExpression" ||
+      node.callee?.type !== "MemberExpression" ||
+      (node.callee.property?.name ?? archiveLiteral(node.callee.property)) !== "deleteArchivedConversations" ||
+      node.arguments.length !== 1
+    ) return;
+    const functionAncestors = ancestors.filter((ancestor) => isArchiveFunction(ancestor));
+    const mutationFn = functionAncestors.at(-1);
+    const assignment = mutationFn && ancestors[ancestors.indexOf(mutationFn) - 1];
+    const bindingName =
+      assignment?.type === "AssignmentExpression" && assignment.right === mutationFn && assignment.left.type === "Identifier"
+        ? assignment.left.name
+        : assignment?.type === "VariableDeclarator" && assignment.init === mutationFn && assignment.id.type === "Identifier"
+          ? assignment.id.name
+          : null;
+    const component = [...functionAncestors.slice(0, -1)].reverse().find((fn) => reachability.isReachable(fn));
+    if (!bindingName || !component) return;
+    if (collectArchiveFunctionBindings(component).get(bindingName)?.length !== 1) return;
+    let consumedOptions = 0;
+    walkExecutableArchiveFunction(component, (inner, _owner, innerAncestors) => {
+      if (inner.type !== "ObjectExpression") return;
+      const value = archiveObjectProperty(inner, "mutationFn")?.value;
+      const parent = innerAncestors.at(-1);
+      if (
+        value?.type === "Identifier" &&
+        value.name === bindingName &&
+        parent?.type === "CallExpression" &&
+        parent.arguments.includes(inner)
+      ) consumedOptions += 1;
+    });
+    if (consumedOptions === 1) liveSelectionCalls.push(node);
+  });
   walkArchive(ast, (node) => {
     const value = archiveLiteral(node);
     if (tokenCounts.has(value)) tokenCounts.set(value, tokenCounts.get(value) + 1);
@@ -1527,6 +1658,17 @@ function inspectArchiveDataControlsSource(source) {
     tokenCounts.get("thread/delete") === 1 &&
     managerCallCounts.deleteArchivedConversation === 2 &&
     managerCallCounts.deleteAllArchivedConversations === 1;
+  const selectionNativeEvidence =
+    inlineAriaLabelEvidence &&
+    tokenCounts.get("delete-archived-conversations") === 1 &&
+    managerCallCounts.deleteArchivedConversations === 1 &&
+    liveSelectionCalls.length === 1 &&
+    tokenCounts.get("delete-archived-conversation") === 0 &&
+    tokenCounts.get("thread/delete") === 0 &&
+    tokenCounts.get("delete-conversation") === 0 &&
+    managerCallCounts.deleteArchivedConversation === 0 &&
+    managerCallCounts.deleteAllArchivedConversations === 0;
+  if (selectionNativeEvidence) return { mode: "native", status: "native" };
   const legacyEvidence =
     legacyFunctions.length === 1 && tokenCounts.get("delete-conversation") === 1;
   const anyNativeToken =
@@ -1644,7 +1786,9 @@ function mayContainArchiveRouteContract(source) {
     source.includes("delete-all-archived-threads") ||
     source.includes("delete-conversation") ||
     (source.includes("deleteArchivedConversation") &&
-      source.includes("deleteAllArchivedConversations"))
+      source.includes("deleteAllArchivedConversations")) ||
+    (source.includes("deleteArchivedConversations") &&
+      source.includes("runtime.deleteArchivedThreads"))
   );
 }
 

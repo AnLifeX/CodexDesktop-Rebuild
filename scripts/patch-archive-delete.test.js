@@ -829,3 +829,56 @@ test("archive summary reports both macOS architectures ready", () => {
   assert.match(summary, /ready=\[mac-arm64,mac-x64,win\]/);
   assert.doesNotMatch(summary, /\bok\b|contracts satisfied/i);
 });
+
+// 26.1201 folded single/project/all deletion into one selection-based manager
+// method and drives it from a single useMutation in the archived chats settings.
+const SELECTION_NATIVE_APP_MAIN = [
+  "class Manager{",
+  "deleteArchivedConversations(e){return async function(e,t){let n=await e.runtime.deleteArchivedThreads(e.hostId,t);return e.handleThreadDeletion(n.deletedThreadIds),n}({hostId:this.hostId,runtime:this.runtime,handleThreadDeletion:this.handleThreadDeletion.bind(this)},e)}",
+  "}",
+  "class Proxy{get deleteArchivedConversations(){return(...e)=>this.manager.deleteArchivedConversations(...e)}}",
+].join("");
+const SELECTION_NATIVE_DATA_CONTROLS = [
+  "function Settings(){",
+  "let key=[`delete-archived-conversations`,host],R;",
+  "R=e=>manager(host).deleteArchivedConversations(e);",
+  "let tk=useMutation({mutationKey:key,mutationFn:R,onError:e=>report(e)});",
+  "let list=client.sendRequest(`thread/list`,{archived:!0,modelProviders:null});",
+  "let aria=intl.formatMessage({id:`settings.dataControls.archivedChats.deleteAriaLabel`});",
+  "return jsx(Button,{ariaLabel:aria,onClick:()=>tk.mutate(`all`)})}",
+  "export{Settings as DataControlsSettings}",
+].join("");
+
+test("recognizes the 26.1201 selection-based archive deletion as native", () => {
+  const result = planArchivePlatform({
+    platform: "win",
+    candidates: [
+      { fileName: "710843.a.js", filePath: "webview/assets/async/710843.a.js", source: SELECTION_NATIVE_APP_MAIN },
+      { fileName: "410778.b.js", filePath: "webview/assets/async/410778.b.js", source: SELECTION_NATIVE_DATA_CONTROLS },
+    ],
+  });
+  const [{ result: plan }] = result.writes;
+  assert.equal(plan.appMain.mode, "native-api");
+  assert.equal(plan.dataControls.mode, "native");
+  assert.deepEqual(plan.appMain.counts, { patchable: 0, already: 0, native: 1, total: 1 });
+  assert.deepEqual(plan.dataControls.counts, { patchable: 0, already: 0, native: 1, total: 1 });
+  // The archived list still needs every provider, not just the current one.
+  assert.equal(plan.dataControls.status, "patched");
+  assert.match(plan.dataControls.code, /archived:!0,modelProviders:\[\]/);
+  assert.equal(patchDataControlsSource(plan.dataControls.code).status, "native");
+});
+
+test("rejects 26.1201 selection deletion that is malformed or not wired to a mutation", () => {
+  assert.throws(
+    () => patchAppMainSource(SELECTION_NATIVE_APP_MAIN.replace("n.deletedThreadIds", "n.threadIds")),
+    /native archive manager API evidence is detached or structurally malformed/i,
+  );
+  assert.throws(
+    () => patchDataControlsSource(SELECTION_NATIVE_DATA_CONTROLS.replace("mutationFn:R", "mutationFn:other")),
+    /native archive-delete UI evidence is detached or structurally malformed/i,
+  );
+  assert.throws(
+    () => patchDataControlsSource(SELECTION_NATIVE_DATA_CONTROLS.replace("export{Settings as DataControlsSettings}", "")),
+    /native archive-delete UI evidence is detached or structurally malformed/i,
+  );
+});
