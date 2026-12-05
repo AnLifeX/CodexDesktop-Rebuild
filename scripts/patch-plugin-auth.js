@@ -1238,11 +1238,13 @@ function collectMainDefaults(source, ast, model) {
     }
     if (node.type !== "ObjectExpression") return;
     const properties = node.properties.filter((property) => property.type === "Property");
+    // Only the standalone {"features.js_repl":…} override is ours to flip. Since
+    // 26.1201 the key also appears in the locked-down config for ephemeral helper
+    // threads, alongside every other feature switched off; that must stay off.
     if (
-      properties.some(
-        (property) =>
-          (property.key?.name ?? property.key?.value) === "features.js_repl",
-      )
+      node.properties.length === 1 &&
+      properties.length === 1 &&
+      (properties[0].key?.name ?? properties[0].key?.value) === "features.js_repl"
     ) {
       jsReplObjects.push({ node, properties });
     }
@@ -1596,48 +1598,80 @@ function collectWindowsComputerSurface(source, ast, model) {
   };
 }
 
-function patchPluginMainSource(source) {
-  const originalSource = source;
+function stripLegacyBrowserIntegrity(source) {
   // Unified CUA deliberately removes the legacy Browser skill. Undo the old
   // rebuild integrity check, which treats that supported state as corruption.
-  if (source.includes("CodexRebuildBundledPluginIntegrity")) {
-    const gates = [...source.matchAll(/&&([$\w]+\.bundledPlugin\.name)!==`browser`\/\* CodexRebuildBundledPluginIntegrity \*\//g)];
-    if (gates.length !== 1) throw new Error("legacy Browser integrity gate is malformed");
-    const skill = `${gates[0][1]}===\`browser\`?\`control-in-app-browser\`:\`visualize\``;
-    if (source.split(skill).length !== 3) throw new Error("legacy Browser integrity paths are malformed");
-    source = source.replace(gates[0][0], "").replaceAll(skill, "`visualize`");
-  }
+  if (!source.includes("CodexRebuildBundledPluginIntegrity")) return source;
+  const gates = [...source.matchAll(/&&([$\w]+\.bundledPlugin\.name)!==`browser`\/\* CodexRebuildBundledPluginIntegrity \*\//g)];
+  if (gates.length !== 1) throw new Error("legacy Browser integrity gate is malformed");
+  const skill = `${gates[0][1]}===\`browser\`?\`control-in-app-browser\`:\`visualize\``;
+  if (source.split(skill).length !== 3) throw new Error("legacy Browser integrity paths are malformed");
+  return source.replace(gates[0][0], "").replaceAll(skill, "`visualize`");
+}
+
+// Since 26.1201 the browser-use peer authorizer only runs on macOS:
+//   return ("darwin"===process.platform?X("browser-use"):null)??(()=>({authorized:!0}))
+// so on Windows every peer is already authorized and there is nothing to bypass.
+const WINDOWS_PEER_ALWAYS_AUTHORIZED =
+  /\("darwin"===process\.platform\?[$\w]+\("browser-use"\):null\)\?\?\(\(\)=>\(\{authorized:!0\}\)\)/;
+
+function collectMainParts(source, parts, { platform } = {}) {
   const { ast, comments } = parsePluginDocument(source, "plugin main");
   const model = buildPluginLexicalModel(ast);
-  const defaults = collectMainDefaults(source, ast, model);
-  const filter = collectMainFilter(source, ast, comments, model);
-  const peer = collectMainPeer(source, ast);
-  const windowsComputerSurface = collectWindowsComputerSurface(source, ast, model);
-  const counts = {
-    defaults: makeCount(defaults.patches.length, defaults.already, defaults.total, "plugin defaults"),
-    filter: makeCount(filter.patches.length, filter.already, 1, "plugin bundled filter"),
-    peer: makeCount(peer.patches.length, peer.already, 1, "plugin peer auth"),
-  };
-  if (windowsComputerSurface.total > 0) {
-    counts.windowsComputerSurface = makeCount(
-      windowsComputerSurface.patches.length,
-      windowsComputerSurface.already,
-      1,
-      "Windows computer surface",
-    );
+  const counts = {};
+  const patches = [];
+  if (parts.includes("defaults")) {
+    const defaults = collectMainDefaults(source, ast, model);
+    counts.defaults = makeCount(defaults.patches.length, defaults.already, defaults.total, "plugin defaults");
+    patches.push(...defaults.patches);
   }
-  const patches = [
-    ...defaults.patches,
-    ...filter.patches,
-    ...peer.patches,
-    ...windowsComputerSurface.patches,
-  ];
+  if (parts.includes("reconcile")) {
+    const filter = collectMainFilter(source, ast, comments, model);
+    const peer = collectMainPeer(source, ast);
+    const windowsComputerSurface = collectWindowsComputerSurface(source, ast, model);
+    counts.filter = makeCount(filter.patches.length, filter.already, 1, "plugin bundled filter");
+    const peerFound = peer.patches.length + peer.already;
+    if (!(platform === "win" && peerFound === 0 && WINDOWS_PEER_ALWAYS_AUTHORIZED.test(source))) {
+      counts.peer = makeCount(peer.patches.length, peer.already, 1, "plugin peer auth");
+      patches.push(...peer.patches);
+    }
+    if (windowsComputerSurface.total > 0) {
+      counts.windowsComputerSurface = makeCount(
+        windowsComputerSurface.patches.length,
+        windowsComputerSurface.already,
+        1,
+        "Windows computer surface",
+      );
+    }
+    patches.push(...filter.patches, ...windowsComputerSurface.patches);
+  }
+  return { counts, patches };
+}
+
+function patchMainParts(source, parts, options) {
+  const originalSource = source;
+  if (parts.includes("reconcile")) source = stripLegacyBrowserIntegrity(source);
+  const { counts, patches } = collectMainParts(source, parts, options);
   return {
     code: applyPatches(source, patches),
     status: source !== originalSource || patches.length > 0 ? "patched" : "already",
     counts,
     patches,
   };
+}
+
+function patchPluginMainSource(source) {
+  return patchMainParts(source, ["defaults", "reconcile"]);
+}
+
+// 26.1201+ split the desktop feature defaults and the bundled-plugin reconcile
+// code into separate main-process chunks; each half is patched on its own.
+function patchPluginMainDefaultsSource(source) {
+  return patchMainParts(source, ["defaults"]);
+}
+
+function patchPluginMainReconcileSource(source, options) {
+  return patchMainParts(source, ["reconcile"], options);
 }
 
 function patchPluginContracts({ mainSource, webviewSource }) {
@@ -1846,21 +1880,97 @@ function pluginMatchFromRole(selected) {
 }
 
 function previewPluginPlan(plan) {
-  const main = plan.roles.find((selected) => selected.role === "plugin-main");
+  const mains = plan.roles.filter((selected) => selected.role.startsWith("plugin-main"));
   const webview = plan.roles.find((selected) => selected.role === "plugin-webview");
   const matches = {
-    main: [pluginMatchFromRole(main)],
+    main: mains.map(pluginMatchFromRole),
     webview: [pluginMatchFromRole(webview)],
   };
+  const mainResult = mains.length === 1
+    ? mains[0].result
+    : {
+      status: mains.every((selected) => selected.result.status === "already") ? "already" : "patched",
+      counts: Object.assign({}, ...mains.map((selected) => selected.result.counts)),
+      patches: mains.flatMap((selected) => selected.result.patches),
+      parts: Object.fromEntries(mains.map((selected) => [selected.role, selected.result])),
+    };
   const result = {
     status:
-      main.result.status === "already" && webview.result.status === "already"
+      mainResult.status === "already" && webview.result.status === "already"
         ? "already"
         : "patched",
-    main: main.result,
+    main: mainResult,
     webview: webview.result,
   };
   return { matches, result };
+}
+
+function splitDefaultsOwnershipEvidence(source) {
+  let document;
+  try {
+    document = parsePluginDocument(source, "plugin main defaults ownership");
+  } catch {
+    return [];
+  }
+  const model = buildPluginLexicalModel(document.ast);
+  const requiredKeys = FEATURE_KEYS.filter((key) => key !== "computerUseNodeRepl");
+  const bindings = new Set();
+  walk(document.ast, (node) => {
+    if (node.type !== "VariableDeclarator" || node.id.type !== "Identifier" || node.init?.type !== "ObjectExpression") {
+      return;
+    }
+    const names = node.init.properties.map((property) => pluginPropertyName(property));
+    if (requiredKeys.every((key) => names.filter((candidate) => candidate === key).length === 1)) {
+      const binding = model.bindingForDeclaration(node.id);
+      if (binding) bindings.add(binding);
+    }
+  });
+  let live = false;
+  walk(document.ast, (node) => {
+    if (
+      node.type === "CallExpression" &&
+      node.callee?.type === "MemberExpression" &&
+      node.callee.object?.type === "Identifier" &&
+      node.callee.object.name === "Object" &&
+      pluginPropertyName(node.callee) === "keys" &&
+      node.arguments.length === 1 &&
+      node.arguments[0].type === "Identifier" &&
+      bindings.has(model.resolve(node.arguments[0]))
+    ) {
+      live = true;
+    }
+  });
+  return live ? ["live desktop feature defaults family"] : [];
+}
+
+function splitReconcileOwnershipEvidence(source) {
+  let document;
+  try {
+    document = parsePluginDocument(source, "plugin main reconcile ownership");
+  } catch {
+    return [];
+  }
+  try {
+    const model = buildPluginLexicalModel(document.ast);
+    const filter = collectMainFilter(source, document.ast, document.comments, model);
+    return filter.patches.length + filter.already === 1
+      ? ["complete bundled plugin reconcile data-flow family"]
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function makeSplitMainProbe(evidenceFor, patch) {
+  return (candidate) => {
+    const evidence = evidenceFor(candidate.source);
+    if (evidence.length === 0) return { state: "irrelevant", evidence: [] };
+    try {
+      return { state: "exact", evidence: [...evidence, "split main strict helper satisfied"], result: patch(candidate.source) };
+    } catch (error) {
+      return { state: "owned-malformed", evidence, error };
+    }
+  };
 }
 
 function planMacPluginPlatform({ platform, candidates }) {
@@ -1873,25 +1983,37 @@ function planMacPluginPlatform({ platform, candidates }) {
       normalizedPath.includes(`/${root}/`)
     );
   };
-  const plan = planRequiredRoles({
-    platform,
-    roles: [
+  const mainCandidates = normalized.filter((candidate) => pathInRoot(candidate, ".vite/build"));
+  const webviewRole = {
+    role: "plugin-webview",
+    candidates: normalized.filter((candidate) => pathInRoot(candidate, "webview/assets")),
+    probe: probePluginWebview,
+  };
+  // Prefer the historical single-chunk contract; only fall back to the split
+  // layout when no single main chunk satisfies every main contract.
+  const singleMain = mainCandidates.some((candidate) => probePluginMain(candidate).state === "exact");
+  const mainRoles = singleMain || mainCandidates.length === 0
+    ? [{ role: "plugin-main", candidates: mainCandidates, probe: probePluginMain }]
+    : [
       {
-        role: "plugin-main",
-        candidates: normalized.filter((candidate) =>
-          pathInRoot(candidate, ".vite/build"),
-        ),
-        probe: probePluginMain,
+        role: "plugin-main-defaults",
+        candidates: mainCandidates,
+        probe: makeSplitMainProbe(splitDefaultsOwnershipEvidence, patchPluginMainDefaultsSource),
       },
       {
-        role: "plugin-webview",
-        candidates: normalized.filter((candidate) =>
-          pathInRoot(candidate, "webview/assets"),
+        role: "plugin-main-reconcile",
+        candidates: mainCandidates,
+        probe: makeSplitMainProbe(
+          splitReconcileOwnershipEvidence,
+          (source) => patchPluginMainReconcileSource(source, { platform }),
         ),
-        probe: probePluginWebview,
       },
-    ],
-  });
+    ];
+  const plan = planRequiredRoles({ platform, roles: [...mainRoles, webviewRole] });
+  const selectedPaths = plan.roles.map((selected) => selected.candidate.path);
+  if (new Set(selectedPaths).size !== selectedPaths.length) {
+    throw new Error(`[${platform}] plugin roles selected the same file more than once`);
+  }
   return { status: "ready", plan, writes: [previewPluginPlan(plan)] };
 }
 
@@ -1902,7 +2024,9 @@ function planPluginPlatform({ platform, candidates }) {
       const kind = classifyPluginTarget(candidate.fileName, candidate.source);
       if (kind) matches[kind].push(candidate);
     }
-    for (const kind of ["main", "webview"]) {
+    // Resolve the webview fallback first: with no filename-matched webview the
+    // semantic planner also handles main chunks that upstream split in two.
+    for (const kind of ["webview", "main"]) {
       if (matches[kind].length !== 1) {
         if (kind === "webview" && matches[kind].length === 0) {
           const semanticCandidates = candidates.filter((candidate) => {
@@ -2136,7 +2260,9 @@ function main() {
 
   for (const platformPlan of execution.platformPlans) {
     for (const plan of platformPlan.writes) {
-      console.log(`\n-- [${platformPlan.platform}] plugin main: ${relPath(plan.matches.main[0].filePath)}`);
+      for (const main of plan.matches.main) {
+        console.log(`\n-- [${platformPlan.platform}] plugin main: ${relPath(main.filePath)}`);
+      }
       console.log(`   [${isCheck ? "check" : plan.result.main.status}] ${JSON.stringify(plan.result.main.counts)}`);
       console.log(`-- [${platformPlan.platform}] plugin webview: ${relPath(plan.matches.webview[0].filePath)}`);
       console.log(`   [${isCheck ? "check" : plan.result.webview.status}] ${JSON.stringify(plan.result.webview.counts)}`);
@@ -2149,6 +2275,8 @@ if (require.main === module) main();
 
 module.exports = {
   patchPluginMainSource,
+  patchPluginMainDefaultsSource,
+  patchPluginMainReconcileSource,
   patchPluginWebviewSource,
   patchPluginContracts,
   classifyPluginTarget,

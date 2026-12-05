@@ -720,3 +720,78 @@ test("plugin summary reports both macOS architectures ready", () => {
   assert.match(summary, /ready=\[mac-arm64,mac-x64,win\]/);
   assert.doesNotMatch(summary, /\bok\b|contracts satisfied/i);
 });
+
+// 26.1201 split the desktop defaults and the bundled-plugin reconcile code into
+// separate early-bootstrap chunks, and made the peer authorizer macOS-only.
+const SPLIT_DEFAULTS_FIXTURE = [
+  "let m={browserPane:!1,inAppBrowserUse:!1,inAppBrowserUseAllowed:!1,externalBrowserUse:!1,externalBrowserUseAllowed:!1,computerUse:!1,control:!1,multiWindow:!1}",
+  "let g=Object.keys(m)",
+  "let es={approvalPolicy:`never`,\"features.apps\":!1,\"features.js_repl\":!1,\"features.code_mode\":!1}",
+].join(";");
+
+const SPLIT_RECONCILE_FIXTURE = [
+  "let bs=[{isAvailable:({features:e})=>e.sites},{isAvailable:({features:e})=>e.externalBrowserUseAllowed&&e.computerUse}],w=n=>bs.filter(r=>r.isAvailable({buildFlavor:i,features:n,platform:p}));function reconcile(n){let i=w(n);logger.info(`bundled_plugins_reconcile_started`);return install({marketplacePluginDescriptors:i})}",
+  "function oN(e){let r=i.a.readFromPackageMetadata(),n=r!=null&&i.a.shouldIncludeBrowserUsePeerAuthorization(r,process.platform);if(!n)return null;return()=>({authorized:!1})}",
+  "function oW(){return(\"darwin\"===process.platform?oN(\"browser-use\"):null)??(()=>({authorized:!0}))}",
+].join(";");
+
+function splitWindowsCandidates(defaultsSource = SPLIT_DEFAULTS_FIXTURE, reconcileSource = SPLIT_RECONCILE_FIXTURE) {
+  return [
+    { fileName: "early-bootstrap-404-aaaa.js", filePath: ".vite/build/early-bootstrap-404-aaaa.js", source: defaultsSource },
+    { fileName: "early-bootstrap-916-bbbb.js", filePath: ".vite/build/early-bootstrap-916-bbbb.js", source: reconcileSource },
+    { fileName: "710843.cccc.js", filePath: "webview/assets/async/710843.cccc.js", source: LATEST_WEBVIEW_FIXTURE },
+  ];
+}
+
+test("Windows plugin planning patches desktop defaults and reconcile split across chunks", () => {
+  const candidates = splitWindowsCandidates();
+  const first = planPluginPlatform({ platform: "win", candidates });
+  const [{ matches, result }] = first.writes;
+  assert.deepEqual(matches.main.map((match) => match.fileName).sort(), [
+    "early-bootstrap-404-aaaa.js",
+    "early-bootstrap-916-bbbb.js",
+  ]);
+  assert.equal(result.main.status, "patched");
+  assert.deepEqual(result.main.counts, {
+    defaults: { patchable: 8, already: 0, total: 8 },
+    filter: { patchable: 1, already: 0, total: 1 },
+  });
+  const defaults = result.main.parts["plugin-main-defaults"].code;
+  assert.match(defaults, /externalBrowserUseAllowed:!0,computerUse:!0,control:!0,multiWindow:!0/);
+  assert.match(defaults, /"features\.js_repl":!1/, "helper-thread config must keep js_repl off");
+
+  const [defaultsChunk, reconcileChunk, webviewChunk] = candidates;
+  const patched = [
+    { ...defaultsChunk, source: defaults },
+    { ...reconcileChunk, source: result.main.parts["plugin-main-reconcile"].code },
+    { ...webviewChunk, source: result.webview.code },
+  ];
+  const second = planPluginPlatform({ platform: "win", candidates: patched });
+  assert.equal(second.writes[0].result.status, "already");
+  assert.equal(second.writes[0].result.main.status, "already");
+});
+
+test("split plugin planning only waives peer auth for Windows", () => {
+  assert.throws(
+    () => planPluginPlatform({ platform: "mac-arm64", candidates: splitWindowsCandidates() }),
+    /plugin-main-reconcile|peer/i,
+  );
+  const gatedPeer = SPLIT_RECONCILE_FIXTURE.replace(
+    "function oW(){return(\"darwin\"===process.platform?oN(\"browser-use\"):null)??(()=>({authorized:!0}))}",
+    "function oW(){return oN(\"browser-use\")??(()=>({authorized:!1}))}",
+  );
+  assert.throws(
+    () => planPluginPlatform({ platform: "win", candidates: splitWindowsCandidates(undefined, gatedPeer) }),
+    /plugin-main-reconcile|peer/i,
+  );
+});
+
+test("single-chunk main ignores js_repl inside a larger helper-thread config", () => {
+  const source = LATEST_MAIN_FIXTURE.replace(
+    "let fr={\"features.js_repl\":!1}",
+    "let es={approvalPolicy:`never`,\"features.js_repl\":!1,\"features.code_mode\":!1}",
+  );
+  const result = patchPluginMainSource(source);
+  assert.match(result.code, /"features\.js_repl":!1,"features\.code_mode":!1/);
+  assert.equal(result.patches.some((patch) => patch.id === "feature_js_repl"), false);
+});
