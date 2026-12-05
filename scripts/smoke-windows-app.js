@@ -22,7 +22,7 @@ async function inspectPage(url) {
       id: 1,
       method: "Runtime.evaluate",
       params: {
-        expression: "({root:!!document.querySelector('#root')?.firstElementChild,titlebar:!!document.querySelector('.cru-trigger')?.getClientRects().length,signIn:document.body?.innerText?.includes('Sign in to ChatGPT')&&document.body?.innerText?.includes('Sign in another way'),text:document.body?.innerText?.trim().length??0,sample:document.body?.innerText?.trim().slice(0,300)??''})",
+        expression: "({root:!!document.querySelector('#root')?.firstElementChild,titlebar:!!document.querySelector('.cru-trigger')?.getClientRects().length,signIn:(document.body?.innerText?.includes('Sign in to ChatGPT')||document.body?.innerText?.includes('Choose an account to continue to ChatGPT'))&&document.body?.innerText?.includes('Sign in another way'),text:document.body?.innerText?.trim().length??0,sample:document.body?.innerText?.trim().slice(0,300)??''})",
         returnByValue: true,
       },
     }));
@@ -47,7 +47,9 @@ async function main() {
       const port = fs.readFileSync(portFile, "utf8").split(/\r?\n/)[0];
       try {
         const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-        const page = pages.find((item) => item.type === "page" && item.url === "app://-/index.html");
+        // 26.1201 opens the main window as index.html?restoreLastRoute=1 and only
+        // drops the query after navigating, which never happens while signed out.
+        const page = pages.find((item) => item.type === "page" && item.url.split(/[?#]/)[0] === "app://-/index.html");
         if (page) {
           const rendered = await inspectPage(page.webSocketDebuggerUrl);
           if (rendered?.root && (rendered.titlebar || rendered.signIn) && rendered.text > 10) {
