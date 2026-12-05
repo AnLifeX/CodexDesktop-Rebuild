@@ -42,7 +42,8 @@ const PROJECT_ROOT = path.resolve(__dirname, "..");
 const SRC_DIR = path.join(PROJECT_ROOT, "src");
 const TEMP_DIR = path.join(require("os").tmpdir(), "codex-sync");
 const APPCAST_ARM64 = "https://persistent.oaistatic.com/codex-app-prod/appcast.xml";
-const APPCAST_X64 = "https://persistent.oaistatic.com/codex-app-prod/appcast-x64.xml";
+const WEBVIEW_ASAR_NAME = "webview.asar";
+const APPCAST_X64 ="https://persistent.oaistatic.com/codex-app-prod/appcast-x64.xml";
 
 const args = process.argv.slice(2);
 const FORCE = args.includes("--force");
@@ -329,6 +330,25 @@ async function assembleOutput(resourcesDir, destDir, label) {
   console.log("   [asar extract] -> _asar/");
   await extractAsarForPatching(asarPath, asarDest);
 
+  // 1b. Newer Windows builds ship the renderer as a sibling webview.asar whose
+  // root holds webview/. Merge it into _asar/webview so patches keep one
+  // layout; build-from-upstream repacks it back into webview.asar.
+  const webviewAsarPath = path.join(resourcesDir, WEBVIEW_ASAR_NAME);
+  if (fs.existsSync(webviewAsarPath)) {
+    if (fs.existsSync(path.join(asarDest, "webview"))) {
+      throw new Error(`${label}: both app.asar/webview and ${WEBVIEW_ASAR_NAME} exist`);
+    }
+    console.log(`   [asar extract] ${WEBVIEW_ASAR_NAME} -> _asar/webview/`);
+    const webviewStage = `${asarDest}.webview-stage`;
+    await extractAsarForPatching(webviewAsarPath, webviewStage);
+    const stagedWebview = path.join(webviewStage, "webview");
+    if (!fs.existsSync(stagedWebview)) {
+      throw new Error(`${label}: ${WEBVIEW_ASAR_NAME} has no webview/ root`);
+    }
+    fs.renameSync(stagedWebview, path.join(asarDest, "webview"));
+    fs.rmSync(webviewStage, { recursive: true, force: true });
+  }
+
   // 2. Copy app.asar.unpacked/ as-is (native modules)
   const unpackedSrc = path.join(resourcesDir, "app.asar.unpacked");
   if (fs.existsSync(unpackedSrc)) {
@@ -339,7 +359,7 @@ async function assembleOutput(resourcesDir, destDir, label) {
   // 3. Copy all other resources (binaries, plugins, native, etc.)
   let extraCount = 0;
   for (const e of fs.readdirSync(resourcesDir, { withFileTypes: true })) {
-    if (e.name === "app.asar" || e.name === "app.asar.unpacked") continue;
+    if (e.name === "app.asar" || e.name === "app.asar.unpacked" || e.name === WEBVIEW_ASAR_NAME) continue;
     if (e.name.endsWith(".lproj")) continue;
     const s = path.join(resourcesDir, e.name);
     const d = path.join(destDir, e.name);

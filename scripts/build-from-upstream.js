@@ -207,26 +207,29 @@ function buildWin(platform) {
     );
   }
 
-  // Compute old ASAR header hash (before repack)
+  const exePath = path.join(outApp, primaryExe);
   const asarPath = path.join(resourcesDir, "app.asar");
-  const oldHash = computeAsarHeaderHash(asarPath);
-  console.log(`   [integrity] old hash: ${oldHash.slice(0, 16)}...`);
+  const webviewAsarPath = path.join(resourcesDir, "webview.asar");
 
-  // Repack patched ASAR
-  console.log("   [asar pack] _asar/ -> app.asar");
-  execSync(`npx asar pack "${asarDir}" "${asarPath}"`);
-
-  // Compute new hash and patch exe
-  const newHash = computeAsarHeaderHash(asarPath);
-  console.log(`   [integrity] new hash: ${newHash.slice(0, 16)}...`);
-
-  if (oldHash !== newHash) {
-    const exePath = path.join(outApp, primaryExe);
-    if (fs.existsSync(exePath)) {
-      patchExeHash(exePath, oldHash, newHash);
-    } else {
-      console.log(`   [!] ${primaryExe} not found for hash patching`);
+  if (fs.existsSync(webviewAsarPath)) {
+    // Newer builds load the renderer from a sibling webview.asar (root: webview/).
+    // sync-upstream merged it into _asar/webview for patching; split it back out.
+    const webviewDir = path.join(asarDir, "webview");
+    if (!fs.existsSync(webviewDir)) {
+      throw new Error("webview.asar exists upstream but _asar/webview is missing; re-run sync-upstream");
     }
+    const webviewStage = path.join(OUT_DIR, ".webview-asar");
+    clearDir(webviewStage);
+    fs.renameSync(webviewDir, path.join(webviewStage, "webview"));
+    try {
+      repackWinAsar(asarDir, asarPath, exePath, primaryExe, "app.asar");
+      repackWinAsar(webviewStage, webviewAsarPath, exePath, primaryExe, "webview.asar");
+    } finally {
+      fs.renameSync(path.join(webviewStage, "webview"), webviewDir);
+      fs.rmSync(webviewStage, { recursive: true, force: true });
+    }
+  } else {
+    repackWinAsar(asarDir, asarPath, exePath, primaryExe, "app.asar");
   }
 
   // Install the complete official Codex runtime
@@ -259,11 +262,34 @@ function patchExeHash(exePath, oldHash, newHash) {
   const idx = buf.indexOf(oldBuf);
   if (idx < 0) {
     console.log("   [!] old hash not found in exe");
-    return;
+    return false;
   }
   Buffer.from(newHash, "ascii").copy(buf, idx);
   fs.writeFileSync(exePath, buf);
   console.log(`   [integrity] exe hash patched at offset ${idx}`);
+  return true;
+}
+
+function repackWinAsar(sourceDir, asarPath, exePath, exeName, label) {
+  const oldHash = computeAsarHeaderHash(asarPath);
+  console.log(`   [integrity] ${label} old hash: ${oldHash.slice(0, 16)}...`);
+
+  console.log(`   [asar pack] ${path.relative(PROJECT_ROOT, sourceDir)} -> ${label}`);
+  execSync(`npx asar pack "${sourceDir}" "${asarPath}"`);
+
+  const newHash = computeAsarHeaderHash(asarPath);
+  console.log(`   [integrity] ${label} new hash: ${newHash.slice(0, 16)}...`);
+  if (oldHash === newHash) return;
+
+  if (!fs.existsSync(exePath)) {
+    console.log(`   [!] ${exeName} not found for hash patching`);
+    return;
+  }
+  // app.asar keeps the historical lenient behaviour; webview.asar is new and
+  // only exists on builds known to embed its hash, so a miss there is fatal.
+  if (!patchExeHash(exePath, oldHash, newHash) && label !== "app.asar") {
+    throw new Error(`${label} integrity hash not found in ${exeName}`);
+  }
 }
 
 function updateAsarIntegrity(asarPath, infoPlistPath) {

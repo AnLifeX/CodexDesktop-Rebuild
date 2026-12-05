@@ -1899,9 +1899,10 @@ function locateTargets(platform, sourceDir = SRC_DIR) {
       for (const file of files) {
         const source = fs.readFileSync(path.join(assetsDir, file), "utf8");
         if (!source.includes("../locales/zh-CN.json")) continue;
-        // JSON chunks bind with t.bind(r,id,19); 26.1120 gzip loaders use a plain bind(r,id).
-        for (const match of source.matchAll(/"\.\.\/locales\/zh-CN\.json":function\(\)\{return (\w+)\.e\((\d+)\)\.then\(\1\.(?:t\.bind\(\1,"([^"\n]+)",19\)|bind\(\1,"([^"\n]+)"\))\)\}/g)) {
-          bindings.push({ chunk: match[2], moduleId: match[3] ?? match[4] });
+        // JSON chunks bind with t.bind(r,id,19); 26.1120 gzip loaders use a plain bind(r,id);
+        // 26.1201 switched to an arrow require: then(()=>r(id)).
+        for (const match of source.matchAll(/"\.\.\/locales\/zh-CN\.json":function\(\)\{return (\w+)\.e\((\d+)\)\.then\((?:\1\.t\.bind\(\1,"([^"\n]+)",19\)|\1\.bind\(\1,"([^"\n]+)"\)|\(\)=>\1\("([^"\n]+)"\))\)\}/g)) {
+          bindings.push({ chunk: match[2], moduleId: match[3] ?? match[4] ?? match[5] });
         }
       }
       if (bindings.length !== 1) throw new Error(`Expected one zh-CN locale binding, found ${bindings.length}`);

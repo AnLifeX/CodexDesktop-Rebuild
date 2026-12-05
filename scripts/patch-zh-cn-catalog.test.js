@@ -567,3 +567,29 @@ test("patches 26.1120 gzip catalogs through the zh-CN loader without touching sh
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("locates 26.1201 gzip zh-CN catalogs bound through an arrow require", () => {
+  const zlib = require("node:zlib");
+  const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "zh-gzip-arrow-"));
+  const assets = path.join(root, "win", "_asar", "webview", "assets");
+  const asyncDir = path.join(assets, "async");
+  const localesDir = path.join(assets, "locales");
+  fs.mkdirSync(asyncDir, { recursive: true });
+  fs.mkdirSync(localesDir, { recursive: true });
+  try {
+    fs.writeFileSync(path.join(localesDir, "keys.k1.json.codex-gzip"), zlib.gzipSync(JSON.stringify(["existing"])));
+    fs.writeFileSync(path.join(localesDir, "zh-CN.keys.k1.v1.json.codex-gzip"), zlib.gzipSync(JSON.stringify(["保留"])));
+    fs.writeFileSync(
+      path.join(asyncDir, "loader.js"),
+      'var locales={"../locales/zh-CN.json":function(){return i.e(547807).then(()=>i("F4or"))}};',
+    );
+    const target = path.join(asyncDir, "547807.hash.js");
+    fs.writeFileSync(
+      target,
+      'export const __rspack_esm_ids=[547807];export const __webpack_modules__={F4or(e,o,s){s.a(e,async function(e,a){try{async function t(e){return(await fetch(s.p+e)).json()}s.r(o);let[e,c]=await Promise.all([t("assets/locales/keys.k1.json.codex-gzip"),t("assets/locales/zh-CN.keys.k1.v1.json.codex-gzip")]);o.default=Object.fromEntries(e.map((e,o)=>[e,c[o]])),a()}catch(e){a(e)}},1)}};',
+    );
+    assert.deepEqual(locateTargets("win", root), [{ platform: "win", path: target }]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
