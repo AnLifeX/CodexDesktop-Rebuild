@@ -7,7 +7,7 @@
  * AST match: any .get("enable_i18n", <default>) call expression
  * (optionally wrapped in ChainExpression for ?.get), replaced with !0.
  *
- * Target files: any chunk containing "enable_i18n" (index-*.js, general-settings-*.js, app-main-*.js)
+ * Target files: any JS chunk under webview/assets (recursively) containing "enable_i18n"
  *
  * Usage:
  *   node scripts/patch-i18n.js [platform]   # Apply (mac-arm64/mac-x64/win/omit=all)
@@ -16,7 +16,7 @@
 const fs = require("fs");
 const path = require("path");
 const { parse } = require("acorn");
-const { locateBundles, relPath, SRC_DIR } = require("./patch-util");
+const { relPath, SRC_DIR } = require("./patch-util");
 
 // ──────────────────────────────────────────────
 //  AST walker
@@ -114,6 +114,16 @@ function collectPatches(ast, source) {
 //  Bundle location: scan all JS chunks for enable_i18n
 // ──────────────────────────────────────────────
 
+function listJsFiles(dir) {
+  const files = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fp = path.join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...listJsFiles(fp));
+    else if (entry.isFile() && entry.name.endsWith(".js")) files.push(fp);
+  }
+  return files.sort();
+}
+
 function locateTargets(platform) {
   const platforms = platform
     ? [platform]
@@ -123,21 +133,11 @@ function locateTargets(platform) {
 
   const targets = [];
   for (const plat of platforms) {
-    // Check index-*.js
-    const indexBundles = locateBundles({ dir: "assets", pattern: /^index-.*\.js$/, platform: plat });
-    for (const b of indexBundles) {
-      const src = fs.readFileSync(b.path, "utf-8");
-      if (src.includes(FIELD_NAME)) {
-        targets.push(b);
-      }
-    }
-
-    // Check other chunks (general-settings-*.js, app-main-*.js, etc.)
+    // Chunks live directly in assets/ (older builds) or in nested folders
+    // such as assets/async/ (26.1120+), so scan the whole tree.
     const assetsDir = path.join(SRC_DIR, plat, "_asar", "webview", "assets");
     if (!fs.existsSync(assetsDir)) continue;
-    for (const f of fs.readdirSync(assetsDir)) {
-      if (!f.endsWith(".js") || f.startsWith("index-")) continue;
-      const fp = path.join(assetsDir, f);
+    for (const fp of listJsFiles(assetsDir)) {
       const src = fs.readFileSync(fp, "utf-8");
       if (src.includes(FIELD_NAME)) {
         targets.push({ platform: plat, path: fp });
