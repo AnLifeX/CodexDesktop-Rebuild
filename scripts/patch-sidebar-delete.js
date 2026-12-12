@@ -171,13 +171,27 @@ function patchRow(source, node, hoverName) {
   let code = source.slice(node.start, node.end);
   if (code.includes("awaitBeforeOpen") || code.includes("retainArchiveAction")) {
     const menu = code.match(/getMenuItems:([\w$]+)\|\|([\w$]+)(\.disabled===!0)?\?\(\)=>?([\w$]+)\(["`]row-actions["`]\):void 0/);
-    if (!menu) throw new Error("native sidebar menu factory changed");
-    const [, workMode, disabled, disabledProperty, menuFactory] = menu;
-    const condition = `!${workMode}&&${disabledProperty ? `${disabled}.disabled!==!0` : `!${disabled}`}`;
+    let condition;
+    let openMenu;
+    if (menu) {
+      const [, workMode, disabled, disabledProperty, menuFactory] = menu;
+      condition = `!${workMode}&&${disabledProperty ? `${disabled}.disabled!==!0` : `!${disabled}`}`;
+      openMenu = `${menuFactory}(\`row-actions\`)`;
+    } else {
+      // 26.1209 hoists the row menu into a stable callback:
+      // `tm=()=>f("row-actions")`, `nW=(0,x.K)(tm)`, `getMenuItems:tG?nW:void 0`.
+      const hoisted = code.match(/getMenuItems:([\w$]+)\?([\w$]+):void 0/);
+      const escape = (name) => name.replace(/[$]/g, "\\$");
+      const wrapped = hoisted && code.match(new RegExp(`[,;\\s]${escape(hoisted[2])}=\\(0,[\\w$.]+\\)\\(([\\w$]+)\\)`));
+      const factory = wrapped && new RegExp(`[(,;\\s]${escape(wrapped[1])}=\\(\\)=>[\\w$]+\\(["\`]row-actions["\`]\\)`);
+      if (!factory?.test(code)) throw new Error("native sidebar menu factory changed");
+      condition = hoisted[1];
+      openMenu = `${hoisted[2]}()`;
+    }
     const hoverCall = new RegExp(`\\)\\(${hoverName.replace(/[$]/g, "\\$")},\\{`);
     if (!hoverCall.test(code)) throw new Error("native sidebar action rail call changed");
     code = code.replace(hoverCall,
-      `)(${hoverName},{deleteAction:${condition}?{onSelect:async()=>(await ${menuFactory}(\`row-actions\`)).find(e=>e.id===\`delete-thread\`)?.onSelect()}:void 0,`);
+      `)(${hoverName},{deleteAction:${condition}?{onSelect:async()=>(await ${openMenu}).find(e=>e.id===\`delete-thread\`)?.onSelect()}:void 0,`);
     const countProp = code.match(/additionalHoverActionCount:([\w$]+)/)?.[1];
     const count = countProp && new RegExp(`\\b${countProp.replace(/[$]/g, "\\$")}=([^,]+),`);
     if (!count?.test(code)) throw new Error("native sidebar hover count binding changed");

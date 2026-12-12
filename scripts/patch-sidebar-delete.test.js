@@ -36,6 +36,11 @@ const WEBPACK_SOURCE = SOURCE_1021
   .replace('id:`delete-thread`', 'id:"delete-thread"')
   .replace('(`row-actions`)', '("row-actions")');
 
+// 26.1209 hoists the row menu into a stable callback gated by a separate flag.
+const WEBPACK_1209_SOURCE = WEBPACK_SOURCE
+  .replace("Ct=menu,", "Ct=menu,G=!E&&!K,tm=()=>Ct(\"row-actions\"),W=(0,Stable.K)(tm),")
+  .replace('getMenuItems:E||K?()=>Ct("row-actions"):void 0', "getMenuItems:G?W:void 0");
+
 test("adds only a hover action backed by the native delete item", () => {
   const first = patchSidebarSource(SOURCE);
   assert.equal(first.status, "patched");
@@ -86,7 +91,7 @@ test("requires the official delete menu item", () => {
 });
 
 test("click opens native confirmation with sync and async menus on both rails", async (t) => {
-  for (const [rail, source] of [["legacy", SOURCE], ["new", NEW_SOURCE], ["26.1013", SOURCE_1013], ["26.1021", SOURCE_1021], ["webpack", WEBPACK_SOURCE]]) {
+  for (const [rail, source] of [["legacy", SOURCE], ["new", NEW_SOURCE], ["26.1013", SOURCE_1013], ["26.1021", SOURCE_1021], ["webpack", WEBPACK_SOURCE], ["26.1209", WEBPACK_1209_SOURCE]]) {
     for (const asynchronous of [false, true]) await t.test(`${rail}, async=${asynchronous}`, async () => {
       const patched = patchSidebarSource(source).code;
       let confirmations = 0;
@@ -102,6 +107,7 @@ test("click opens native confirmation with sync and async menus on both rails", 
         Archive: () => {},
         Icon: () => {},
         prepareMenu: () => {},
+        Stable: { K: fn => (...args) => fn(...args) },
         openNativeDeleteDialog: () => { confirmations += 1; },
       });
       vm.runInContext(patched + `;var menuCalls=0;var menuItems=[{id:\`delete-thread\`,onSelect:openNativeDeleteDialog}];menu=${asynchronous ? "async" : ""}()=>{menuCalls++;return menuItems};`, context);
@@ -115,10 +121,10 @@ test("click opens native confirmation with sync and async menus on both rails", 
       vm.runInContext("menuItems=[]", context);
       await action.onClick();
       assert.equal(confirmations, 1, "missing native item must not delete an ineligible thread");
-      if (rail === "26.1021" || rail === "webpack") {
+      if (rail === "26.1021" || rail === "webpack" || rail === "26.1209") {
         for (const blocked of [source.replace("E=false", "E=true"), source.replace("disabled:false", "disabled:true")]) {
           vm.runInContext(patchSidebarSource(blocked).code, context);
-          assert.equal(vm.runInContext("Rail(Row().props.renderActions({}).props).props.actions.some(action=>action.id===`thread-delete-action`)", context), false);
+          assert.equal(vm.runInContext("(Rail(Row().props.renderActions({}).props)?.props.actions??[]).some(action=>action.id===`thread-delete-action`)", context), false);
         }
       }
     });
@@ -133,6 +139,15 @@ test("webpack hoisted actions preserve memoized aggregation and reject ambiguous
   for (const extra of ['other.formatMessage({});', 'other.jsx(Icon,{});', 'other=[...u,...d];']) {
     assert.throws(() => patchSidebarSource(WEBPACK_SOURCE.replace('let u=[],d=[];', `let u=[],d=[];${extra}`)), /webpack render bindings changed/);
   }
+});
+
+test("gates the 26.1209 hoisted menu callback with its own flag", () => {
+  assert.ok(WEBPACK_1209_SOURCE.includes("getMenuItems:G?W:void 0"));
+  const patched = patchSidebarSource(WEBPACK_1209_SOURCE);
+  assert.match(patched.code, /deleteAction:G\?\{onSelect:async\(\)=>\(await W\(\)\)/);
+  assert.match(patched.code, /At=\(0\)\+\(G\?1:0\)/);
+  assert.equal(patchSidebarSource(patched.code).code, patched.code);
+  assert.throws(() => patchSidebarSource(WEBPACK_1209_SOURCE.replace("W=(0,Stable.K)(tm)", "W=tm")), /menu factory changed/);
 });
 
 test("preserves the 26.1021 disabled and work-mode gates", () => {
