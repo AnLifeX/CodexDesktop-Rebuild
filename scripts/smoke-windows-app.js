@@ -6,6 +6,17 @@ const { spawn, execFileSync } = require("node:child_process");
 
 const exe = process.argv[2];
 if (!exe || !fs.existsSync(exe)) throw new Error("Installed Windows executable is missing: " + exe);
+// A signed-out smoke run never reaches the titlebar, so check statically that the
+// renderer the app actually loads (sibling webview.asar wins over app.asar) is patched.
+{
+  const resources = path.join(path.dirname(exe), "resources");
+  const webviewAsar = path.join(resources, "webview.asar");
+  const rendererAsar = fs.existsSync(webviewAsar) ? webviewAsar : path.join(resources, "app.asar");
+  if (!fs.readFileSync(rendererAsar).includes("CodexRebuildUpdaterTitlebar:component:start")) {
+    throw new Error(`Installed renderer is not patched: ${rendererAsar}`);
+  }
+  console.log(`[ok] installed renderer is patched (${path.basename(rendererAsar)})`);
+}
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "codex-smoke-"));
 const app = spawn(exe, [`--user-data-dir=${profile}`, "--remote-debugging-port=0"], {
   stdio: "ignore",

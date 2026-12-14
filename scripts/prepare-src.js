@@ -30,6 +30,7 @@ const { decodeEscapedResourceName } = require("./windows-resource-paths");
 
 const SRC = path.join(__dirname, "..", "src");
 const PROJECT_ROOT = path.join(__dirname, "..");
+const WEBVIEW_ASAR_SPLIT_MARKER = ".webview-asar-split";
 
 // macOS-only resources to strip for Linux
 const MACOS_STRIP = new Set([
@@ -143,7 +144,23 @@ function packAsar(asarContentDir, repackedAsar, platform) {
   }
 
   args.push(asarContentDir, repackedAsar);
-  execFileSync(process.execPath, args, { cwd: PROJECT_ROOT, stdio: "inherit" });
+  // 26.1201+ ships the renderer as a sibling webview.asar. sync-upstream merged it
+  // into _asar/webview for patching; keep it out of app.asar, where it is dead weight.
+  const splitWebview =
+    platform === "win" && fs.existsSync(path.join(path.dirname(repackedAsar), WEBVIEW_ASAR_SPLIT_MARKER));
+  const webviewDir = path.join(asarContentDir, "webview");
+  const webviewStage = path.join(path.dirname(repackedAsar), ".webview-pack-stage");
+  if (splitWebview) {
+    if (!fs.existsSync(webviewDir)) throw new Error("Split webview layout is missing _asar/webview");
+    fs.rmSync(webviewStage, { recursive: true, force: true });
+    fs.renameSync(webviewDir, webviewStage);
+    console.log("   [win] webview/ excluded from app.asar (packed as webview.asar by the installer)");
+  }
+  try {
+    execFileSync(process.execPath, args, { cwd: PROJECT_ROOT, stdio: "inherit" });
+  } finally {
+    if (splitWebview) fs.renameSync(webviewStage, webviewDir);
+  }
 
   if (platform === "win" && unpackedDir) {
     const copied = copyWindowsShortUnpackedNativeFiles(asarContentDir, unpackedDir);

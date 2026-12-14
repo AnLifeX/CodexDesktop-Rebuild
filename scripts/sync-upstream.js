@@ -43,6 +43,7 @@ const SRC_DIR = path.join(PROJECT_ROOT, "src");
 const TEMP_DIR = path.join(require("os").tmpdir(), "codex-sync");
 const APPCAST_ARM64 = "https://persistent.oaistatic.com/codex-app-prod/appcast.xml";
 const WEBVIEW_ASAR_NAME = "webview.asar";
+const WEBVIEW_ASAR_SPLIT_MARKER = ".webview-asar-split";
 const APPCAST_X64 ="https://persistent.oaistatic.com/codex-app-prod/appcast-x64.xml";
 
 const args = process.argv.slice(2);
@@ -347,6 +348,8 @@ async function assembleOutput(resourcesDir, destDir, label) {
     }
     fs.renameSync(stagedWebview, path.join(asarDest, "webview"));
     fs.rmSync(webviewStage, { recursive: true, force: true });
+    // Tell prepare-src/build-win-installer to split webview/ back out of app.asar.
+    fs.writeFileSync(path.join(destDir, WEBVIEW_ASAR_SPLIT_MARKER), `${WEBVIEW_ASAR_NAME}\n`, "utf-8");
   }
 
   // 2. Copy app.asar.unpacked/ as-is (native modules)

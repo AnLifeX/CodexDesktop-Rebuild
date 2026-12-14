@@ -47,7 +47,7 @@ function loadInstallerInternals() {
   const filename = path.join(__dirname, "build-win-installer.js");
   const isolatedSource = source.replace(
     /main\(\)\.catch\(\(error\) => \{[\s\S]*?\n\}\);\s*$/,
-    "module.exports = { compactSkyJsDependencyCache, createLegacyExecutableAlias, markSquirrelAware, resolvePrimaryExecutableNameFromManifest, resolveSquirrelReleaseOptions, stripRootExecutableManifestDependencies };\n",
+    "module.exports = { applyPatchedWebviewAsar, computeAsarHeaderHash, compactSkyJsDependencyCache, createLegacyExecutableAlias, markSquirrelAware, resolvePrimaryExecutableNameFromManifest, resolveSquirrelReleaseOptions, stripRootExecutableManifestDependencies };\n",
   );
   const module = { exports: {} };
   vm.runInNewContext(isolatedSource, {
@@ -60,6 +60,48 @@ function loadInstallerInternals() {
   }, { filename });
   return module.exports;
 }
+
+test("replaces the upstream webview.asar with the patched renderer and its exe hash", async (t) => {
+  const asar = require("@electron/asar");
+  const { applyPatchedWebviewAsar, computeAsarHeaderHash } = loadInstallerInternals();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-webview-asar-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const upstreamSource = path.join(root, "upstream");
+  fs.mkdirSync(path.join(upstreamSource, "webview"), { recursive: true });
+  fs.writeFileSync(path.join(upstreamSource, "webview", "index.js"), "official();\n");
+  const resourcesDir = path.join(root, "app", "resources");
+  fs.mkdirSync(resourcesDir, { recursive: true });
+  const webviewAsar = path.join(resourcesDir, "webview.asar");
+  await asar.createPackage(upstreamSource, webviewAsar);
+  const oldHash = computeAsarHeaderHash(webviewAsar);
+  const exePath = path.join(root, "app", "ChatGPT.exe");
+  fs.writeFileSync(exePath, `MZ...${oldHash}...`);
+
+  const sourceWinDir = path.join(root, "src-win");
+  fs.mkdirSync(path.join(sourceWinDir, "_asar", "webview"), { recursive: true });
+  fs.writeFileSync(path.join(sourceWinDir, "_asar", "webview", "index.js"), "patched(/* CodexRebuildUpdaterTitlebar */);\n");
+
+  assert.equal(applyPatchedWebviewAsar(resourcesDir, exePath, sourceWinDir), true);
+  const newHash = computeAsarHeaderHash(webviewAsar);
+  assert.notEqual(newHash, oldHash);
+  assert.match(asar.extractFile(webviewAsar, "webview/index.js").toString(), /CodexRebuildUpdaterTitlebar/);
+  assert.equal(fs.readFileSync(exePath, "utf8"), `MZ...${newHash}...`);
+  assert.ok(fs.existsSync(path.join(sourceWinDir, "_asar", "webview", "index.js")), "source webview must be restored");
+  assert.ok(!fs.existsSync(path.join(sourceWinDir, ".webview-asar-stage")));
+});
+
+test("rejects a split webview source when upstream has no webview.asar", (t) => {
+  const { applyPatchedWebviewAsar } = loadInstallerInternals();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-webview-split-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const resourcesDir = path.join(root, "resources");
+  const sourceWinDir = path.join(root, "src-win");
+  fs.mkdirSync(resourcesDir);
+  fs.mkdirSync(sourceWinDir);
+  assert.equal(applyPatchedWebviewAsar(resourcesDir, path.join(root, "x.exe"), sourceWinDir), false);
+  fs.writeFileSync(path.join(sourceWinDir, ".webview-asar-split"), "webview.asar\n");
+  assert.throws(() => applyPatchedWebviewAsar(resourcesDir, path.join(root, "x.exe"), sourceWinDir), /split webview\.asar/);
+});
 
 test("resolves the official primary executable from current and legacy Appx manifests", () => {
   const { resolvePrimaryExecutableNameFromManifest } = loadInstallerInternals();

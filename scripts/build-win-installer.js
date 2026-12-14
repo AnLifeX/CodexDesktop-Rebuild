@@ -206,12 +206,49 @@ function patchExeHash(exePath, oldHash, newHash) {
   const idx = buf.indexOf(oldBuf);
   if (idx < 0) {
     console.log(`   [!] old ASAR integrity hash not found in ${path.basename(exePath)}`);
-    return;
+    return false;
   }
 
   Buffer.from(newHash, "ascii").copy(buf, idx);
   fs.writeFileSync(exePath, buf);
   console.log(`   [integrity] ${path.basename(exePath)} hash patched at offset ${idx}`);
+  return true;
+}
+
+// 26.1201+ loads the renderer from a sibling webview.asar (root: webview/) in
+// preference to app.asar/webview. Replace the upstream copy with the patched
+// renderer, otherwise every webview patch is silently shadowed.
+function applyPatchedWebviewAsar(resourcesDir, exePath, sourceWinDir) {
+  const destWebviewAsar = path.join(resourcesDir, "webview.asar");
+  const splitMarker = fs.existsSync(path.join(sourceWinDir, ".webview-asar-split"));
+  if (!fs.existsSync(destWebviewAsar)) {
+    if (splitMarker) throw new Error("src/win expects a split webview.asar but the upstream app has none");
+    return false;
+  }
+  const sourceWebview = path.join(sourceWinDir, "_asar", "webview");
+  if (!fs.existsSync(sourceWebview)) {
+    throw new Error("Upstream ships webview.asar but the patched _asar/webview is missing; re-run sync-upstream");
+  }
+
+  const oldHash = computeAsarHeaderHash(destWebviewAsar);
+  const stage = path.join(sourceWinDir, ".webview-asar-stage");
+  fs.rmSync(stage, { recursive: true, force: true });
+  fs.mkdirSync(stage);
+  fs.renameSync(sourceWebview, path.join(stage, "webview"));
+  try {
+    const asarCli = path.join(PROJECT_ROOT, "node_modules", "@electron", "asar", "bin", "asar.mjs");
+    run(process.execPath, [asarCli, "pack", stage, destWebviewAsar]);
+  } finally {
+    fs.renameSync(path.join(stage, "webview"), sourceWebview);
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+
+  const newHash = computeAsarHeaderHash(destWebviewAsar);
+  if (oldHash !== newHash && !patchExeHash(exePath, oldHash, newHash)) {
+    throw new Error(`webview.asar integrity hash not found in ${path.basename(exePath)}`);
+  }
+  console.log("   [ok] patched upstream webview.asar");
+  return true;
 }
 
 function stageUpstreamApp(shortWorkspace) {
@@ -307,6 +344,7 @@ function applyPatchedResources(appDirectory, primaryExe) {
 
   const newHash = computeAsarHeaderHash(destAsar);
   if (oldHash !== newHash) patchExeHash(exePath, oldHash, newHash);
+  applyPatchedWebviewAsar(resourcesDir, exePath, sourceWinDir);
 
   console.log("   [ok] patched upstream app resources and CUA runtime");
 }
