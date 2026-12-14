@@ -25,7 +25,7 @@ function readHttpBody(target) {
   });
 }
 
-async function runUpdaterCheck(t, { currentVersion, releaseLines, manifest }) {
+async function runUpdaterCheck(t, { currentVersion, releaseLines, manifest, beforeStart }) {
   const server = http.createServer((request, response) => {
     if (request.url.startsWith("/RELEASES")) {
       response.end(releaseLines.join("\n") + "\n");
@@ -45,6 +45,7 @@ async function runUpdaterCheck(t, { currentVersion, releaseLines, manifest }) {
   const appDir = path.join(root, "app-" + currentVersion);
   fs.mkdirSync(appDir, { recursive: true });
   fs.writeFileSync(path.join(root, "Update.exe"), "fixture");
+  if (beforeStart) beforeStart(root);
   const autoUpdater = new EventEmitter();
   autoUpdater.setFeedURL = () => {};
   autoUpdater.checkForUpdates = () => {};
@@ -85,6 +86,7 @@ async function runUpdaterCheck(t, { currentVersion, releaseLines, manifest }) {
   vm.runInNewContext(makeBootstrapPrefix() + "void 0;\n}\n", context);
   await new Promise((resolve) => setImmediate(resolve));
   await context.__CodexRebuildUpdaterCommand.check();
+  context.__testRoot = root;
   return context.__CodexRebuildUpdaterLastState;
 }
 
@@ -286,6 +288,41 @@ function snapshotLocalUpdaterTargets(asarRoot, relativePaths) {
   assert.ok(!preload.includes("z-index:2147483647"));
   assert.ok(!preload.includes("attachShadow"));
 }
+
+test("startup prunes cached packages for the installed and older versions", async (t) => {
+  let root;
+  await runUpdaterCheck(t, {
+    currentVersion: "26.1209.41428-rebuild0001",
+    releaseLines: [],
+    beforeStart(fixtureRoot) {
+      root = fixtureRoot;
+      const cache = path.join(fixtureRoot, "update-cache");
+      const packages = path.join(fixtureRoot, "packages");
+      fs.mkdirSync(cache, { recursive: true });
+      fs.mkdirSync(packages, { recursive: true });
+      for (const name of [
+        "Codex-26.915.31945-delta.nupkg.partial",
+        "Codex-26.1209.41427-delta.nupkg.partial",
+        "Codex-26.1209.41428-rebuild0001-delta.nupkg.partial",
+        "Codex-26.1209.41428-rebuild0002-full.nupkg.partial",
+        "Codex-26.1215.10000-delta.nupkg.partial",
+        "notes.txt",
+      ]) fs.writeFileSync(path.join(cache, name), "x");
+      for (const name of ["Codex-26.1201.41126-delta.nupkg.partial", "Codex-26.1209.41428-rebuild0001.nupkg", "RELEASES"]) {
+        fs.writeFileSync(path.join(packages, name), "x");
+      }
+    },
+  }).catch(() => {});
+  assert.deepEqual(fs.readdirSync(path.join(root, "update-cache")).sort(), [
+    "Codex-26.1209.41428-rebuild0002-full.nupkg.partial",
+    "Codex-26.1215.10000-delta.nupkg.partial",
+    "notes.txt",
+  ]);
+  assert.deepEqual(fs.readdirSync(path.join(root, "packages")).sort(), [
+    "Codex-26.1209.41428-rebuild0001.nupkg",
+    "RELEASES",
+  ]);
+});
 
 test("builds direct and configurable proxy package URLs deterministically", () => {
   assert.deepEqual(normalizeUpdateProxyPrefixes(" https://a/ ;https://b/\nhttps://a/ "), [

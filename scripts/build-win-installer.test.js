@@ -47,7 +47,7 @@ function loadInstallerInternals() {
   const filename = path.join(__dirname, "build-win-installer.js");
   const isolatedSource = source.replace(
     /main\(\)\.catch\(\(error\) => \{[\s\S]*?\n\}\);\s*$/,
-    "module.exports = { applyPatchedWebviewAsar, computeAsarHeaderHash, compactSkyJsDependencyCache, createLegacyExecutableAlias, markSquirrelAware, resolvePrimaryExecutableNameFromManifest, resolveSquirrelReleaseOptions, stripRootExecutableManifestDependencies };\n",
+    "module.exports = { recoveryUpdaterVersion, applyPatchedWebviewAsar, computeAsarHeaderHash, compactSkyJsDependencyCache, createLegacyExecutableAlias, markSquirrelAware, resolvePrimaryExecutableNameFromManifest, resolveSquirrelReleaseOptions, stripRootExecutableManifestDependencies };\n",
   );
   const module = { exports: {} };
   vm.runInNewContext(isolatedSource, {
@@ -60,6 +60,25 @@ function loadInstallerInternals() {
   }, { filename });
   return module.exports;
 }
+
+test("stamps the recovery updater with the public release version", () => {
+  const { recoveryUpdaterVersion } = loadInstallerInternals();
+  assert.deepEqual({ ...recoveryUpdaterVersion("26.1209.41427-r2") }, { informational: "26.1209.41427-r2", file: "26.1209.41427.2" });
+  assert.deepEqual({ ...recoveryUpdaterVersion("26.1215.10000") }, { informational: "26.1215.10000", file: "26.1215.10000.0" });
+  assert.throws(() => recoveryUpdaterVersion("26.1209.41428-rebuild0002"), /X\.Y\.Z/);
+  assert.throws(() => recoveryUpdaterVersion("26.1209.70000"), /X\.Y\.Z/);
+  assert.ok(source.includes('recoveryUpdaterVersion(\n    JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json")')
+    || source.includes('recoveryUpdaterVersion(\r\n    JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json")'),
+    "the recovery updater must be stamped from the release package.json");
+});
+
+test("recovery updater uses the same proxy prefixes as the in-app updater", () => {
+  const updaterSource = fs.readFileSync(path.join(__dirname, "CodexUpdater.cs"), "utf-8");
+  const { DEFAULT_WINDOWS_UPDATE_PROXY_PREFIXES } = require("./patch-local-updater");
+  const declared = updaterSource.match(/DefaultProxyPrefixes = \{([^}]*)\}/);
+  assert.ok(declared, "CodexUpdater.cs must declare DefaultProxyPrefixes");
+  assert.deepEqual([...declared[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]), DEFAULT_WINDOWS_UPDATE_PROXY_PREFIXES);
+});
 
 test("replaces the upstream webview.asar with the patched renderer and its exe hash", async (t) => {
   const asar = require("@electron/asar");

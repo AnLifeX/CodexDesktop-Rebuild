@@ -21,8 +21,8 @@ const DEFAULT_WINDOWS_UPDATE_PROXY_PREFIXES = [
   "https://gh-proxy.com/",
   "https://ghproxy.net/",
 ];
-const LOCAL_UPDATER_CONTRACT_VERSION = 16;
-const STRUCTURAL_LOCAL_UPDATER_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+const LOCAL_UPDATER_CONTRACT_VERSION = 17;
+const STRUCTURAL_LOCAL_UPDATER_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 const PROJECT_REPOSITORY_URL = "https://github.com/anlifex/CodexDesktop-Rebuild";
 const START_MARKER = "/* CodexRebuildLocalUpdater:start */";
 const END_MARKER = "/* CodexRebuildLocalUpdater:end */";
@@ -304,6 +304,18 @@ function CodexRebuildSetupLocalUpdater(app,autoUpdater,dialog,ipcMain,BrowserWin
     return 0;
   };
   let parseReleaseVersion=name=>name?.match(/^Codex-(.+?)-(?:full|delta)\\.nupkg$/i)?.[1]||null;
+  let pruneUpdateCache=maxVersion=>{
+    if(!maxVersion)return;
+    for(let [dir,pattern] of [[stagingDir,/^Codex-(.+)-(?:full|delta)\\.nupkg(?:\\.partial)?$/i],[packagesDir,/^Codex-(.+)-(?:full|delta)\\.nupkg\\.partial$/i]]){
+      let names=[];
+      try{names=fs.readdirSync(dir)}catch{continue}
+      for(let name of names){
+        let match=name.match(pattern);
+        if(!match||compareVersions(match[1],maxVersion)>0)continue;
+        try{fs.rmSync(path.join(dir,name),{force:!0})}catch{}
+      }
+    }
+  };
   let parseReleases=text=>{
     let items=[];
     for(let line of String(text||'').split(/\\r?\\n/)){
@@ -910,9 +922,11 @@ function CodexRebuildSetupLocalUpdater(app,autoUpdater,dialog,ipcMain,BrowserWin
     if(downloaded)return;
     downloaded=!0;
     closeLocalHandoff(!0);
+    try{pruneUpdateCache(state.updateVersion||null)}catch{}
     setStatus('ready',{error:null,downloadedBytes:state.updateSize??state.activeDownloadSize??state.downloadedBytes,lastCheckedAt:Date.now()});
   });
   try{autoUpdater.setFeedURL({url:updateUrl})}catch(e){console.warn(\`[CodexRebuildUpdater] invalid update feed\`,e&&e.message?e.message:e);return}
+  try{pruneUpdateCache(getInstalledVersion())}catch{}
   let firstDelay=process.argv.includes(\`--squirrel-firstrun\`)?30000:10000;
   let firstTimer=setTimeout(()=>checkOnly(!1),firstDelay);
   let interval=setInterval(()=>checkOnly(!1),21600000);

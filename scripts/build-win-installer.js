@@ -451,17 +451,44 @@ function buildRecoveryUpdater(appDirectory) {
   if (!compiler) throw new Error(".NET Framework C# compiler was not found");
 
   const output = path.join(appDirectory, "CodexUpdater.exe");
-  run(compiler, [
-    "/nologo",
-    "/target:winexe",
-    `/win32icon:${path.join(PROJECT_ROOT, "resources", "electron.ico")}`,
-    `/out:${output}`,
-    path.join(PROJECT_ROOT, "scripts", "CodexUpdater.cs"),
-    path.join(PROJECT_ROOT, "scripts", "WindowsInstall.cs"),
-  ]);
+  const version = recoveryUpdaterVersion(
+    JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf-8")).version,
+  );
+  const versionSource = path.join(os.tmpdir(), `CodexUpdaterVersion-${process.pid}.cs`);
+  fs.writeFileSync(
+    versionSource,
+    `[assembly: System.Reflection.AssemblyInformationalVersion(${JSON.stringify(version.informational)})]\n` +
+      `[assembly: System.Reflection.AssemblyFileVersion(${JSON.stringify(version.file)})]\n`,
+    "utf-8",
+  );
+  try {
+    run(compiler, [
+      "/nologo",
+      "/target:winexe",
+      `/win32icon:${path.join(PROJECT_ROOT, "resources", "electron.ico")}`,
+      `/out:${output}`,
+      path.join(PROJECT_ROOT, "scripts", "CodexUpdater.cs"),
+      path.join(PROJECT_ROOT, "scripts", "WindowsInstall.cs"),
+      versionSource,
+    ]);
+  } finally {
+    fs.rmSync(versionSource, { force: true });
+  }
   fs.mkdirSync(path.join(PROJECT_ROOT, "out"), { recursive: true });
   fs.copyFileSync(output, path.join(PROJECT_ROOT, "out", "CodexUpdater.exe"));
-  console.log("   [ok] built CodexUpdater.exe recovery updater");
+  console.log(`   [ok] built CodexUpdater.exe recovery updater ${version.informational}`);
+}
+
+// "26.1209.41427-r2" -> informational "26.1209.41427-r2", numeric file version "26.1209.41427.2".
+function recoveryUpdaterVersion(releaseVersion) {
+  const match = String(releaseVersion || "").match(/^(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?$/);
+  if (!match || match.slice(1, 5).some((part) => part != null && Number(part) > 65535)) {
+    throw new Error(`Recovery updater needs an X.Y.Z or X.Y.Z-rN release version, got: ${releaseVersion}`);
+  }
+  return {
+    informational: match[0],
+    file: [match[1], match[2], match[3], match[4] || "0"].join("."),
+  };
 }
 
 function markSquirrelAware(appDirectory, exeName) {

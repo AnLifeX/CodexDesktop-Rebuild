@@ -113,6 +113,83 @@ try {
   Remove-Item -LiteralPath $localRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+$packageUrls = $updater.GetMethod('PackageUrls', [System.Reflection.BindingFlags]'NonPublic, Static')
+$savedPrefixes = $env:CODEX_REBUILD_UPDATE_PROXY_PREFIXES
+$savedFirst = $env:CODEX_REBUILD_UPDATE_PROXY_FIRST
+try {
+  Remove-Item Env:CODEX_REBUILD_UPDATE_PROXY_PREFIXES, Env:CODEX_REBUILD_UPDATE_PROXY_FIRST -ErrorAction SilentlyContinue
+  $urls = @($packageUrls.Invoke($null, @('https://example.test/feed/', 'Codex-1-delta.nupkg')))
+  if (($urls -join ' ') -ne 'https://example.test/feed/Codex-1-delta.nupkg https://ghfast.top/https://example.test/feed/Codex-1-delta.nupkg https://gh-proxy.com/https://example.test/feed/Codex-1-delta.nupkg https://ghproxy.net/https://example.test/feed/Codex-1-delta.nupkg') {
+    throw "Wrong default package URLs: $urls"
+  }
+  $env:CODEX_REBUILD_UPDATE_PROXY_PREFIXES = 'https://mirror.test/{url}?x=1;ftp://bad/'
+  $env:CODEX_REBUILD_UPDATE_PROXY_FIRST = '1'
+  $urls = @($packageUrls.Invoke($null, @('https://example.test/feed', 'Codex-1-delta.nupkg')))
+  if (($urls -join ' ') -ne 'https://mirror.test/https://example.test/feed/Codex-1-delta.nupkg?x=1 https://example.test/feed/Codex-1-delta.nupkg') {
+    throw "Wrong custom package URLs: $urls"
+  }
+  $env:CODEX_REBUILD_UPDATE_PROXY_PREFIXES = ''
+  Remove-Item Env:CODEX_REBUILD_UPDATE_PROXY_FIRST
+  $urls = @($packageUrls.Invoke($null, @('https://example.test/feed', 'Codex-1-delta.nupkg')))
+  if ($urls.Count -ne 1) { throw "An empty proxy setting must disable proxies: $urls" }
+} finally {
+  $env:CODEX_REBUILD_UPDATE_PROXY_PREFIXES = $savedPrefixes
+  $env:CODEX_REBUILD_UPDATE_PROXY_FIRST = $savedFirst
+}
+
+$isCopy = $updater.GetMethod('IsRecoveryCopy', [System.Reflection.BindingFlags]'NonPublic, Static')
+$copyName = 'CodexUpdater-recovery-' + [guid]::NewGuid().ToString('N') + '.exe'
+if (-not $isCopy.Invoke($null, @([string](Join-Path ([IO.Path]::GetTempPath()) $copyName))) -or
+    $isCopy.Invoke($null, @([string](Join-Path ([IO.Path]::GetTempPath()) 'CodexUpdater-recovery-x.exe'))) -or
+    $isCopy.Invoke($null, @([string](Join-Path $env:LOCALAPPDATA "Programs\Codex\$copyName")))) {
+  throw 'Wrong recovery copy detection'
+}
+$stale = Join-Path ([IO.Path]::GetTempPath()) $copyName
+$other = Join-Path ([IO.Path]::GetTempPath()) ('CodexUpdater-recovery-keep-' + [guid]::NewGuid().ToString('N') + '.exe')
+[IO.File]::WriteAllText($stale, 'x'); [IO.File]::WriteAllText($other, 'x')
+try {
+  $updater.GetMethod('RemoveStaleRecoveryCopies', [System.Reflection.BindingFlags]'NonPublic, Static').Invoke($null, @()) | Out-Null
+  if ((Test-Path $stale) -or -not (Test-Path $other)) { throw 'Wrong stale recovery copy cleanup' }
+} finally { Remove-Item -LiteralPath $stale, $other -ErrorAction SilentlyContinue }
+
+# A stamped build reports its release version, and a recovery copy deletes itself after exiting.
+$probeExe = Join-Path ([IO.Path]::GetTempPath()) ('CodexUpdater-recovery-' + [guid]::NewGuid().ToString('N') + '.exe')
+$probeDir = Join-Path ([IO.Path]::GetTempPath()) ('codex-updater-probe-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $probeDir | Out-Null
+try {
+  $versionSource = Join-Path $probeDir 'version.cs'
+  [IO.File]::WriteAllText($versionSource, "[assembly: System.Reflection.AssemblyInformationalVersion(`"26.1209.41427-r2`")]`n[assembly: System.Reflection.AssemblyFileVersion(`"26.1209.41427.2`")]`n")
+  $probeSource = Join-Path $probeDir 'probe.cs'
+  [IO.File]::WriteAllText($probeSource, @'
+using System.Reflection;
+public static class SelfDeleteProbe
+{
+    public static int Main()
+    {
+        var updater = typeof(WindowsInstall).Assembly.GetType("CodexUpdater");
+        string version = (string)updater.GetMethod("UpdaterVersion", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, null);
+        updater.GetMethod("ScheduleSelfDelete", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, null);
+        return version == "26.1209.41427-r2" ? 0 : 2;
+    }
+}
+'@)
+  $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+  & $compiler /nologo /target:winexe /main:SelfDeleteProbe "/out:$probeExe" (Join-Path $PSScriptRoot 'CodexUpdater.cs') (Join-Path $PSScriptRoot 'WindowsInstall.cs') $versionSource $probeSource | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Self-delete probe compilation failed' }
+  $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($probeExe)
+  if ($info.ProductVersion -ne '26.1209.41427-r2' -or $info.FileVersion -ne '26.1209.41427.2') {
+    throw "Recovery updater version stamp missing: $($info.ProductVersion) / $($info.FileVersion)"
+  }
+  $probe = Start-Process -FilePath $probeExe -Wait -PassThru
+  if ($probe.ExitCode -ne 0) { throw "Recovery updater did not report its stamped version ($($probe.ExitCode))" }
+  $deadline = [DateTime]::UtcNow.AddSeconds(20)
+  while ((Test-Path -LiteralPath $probeExe) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 250 }
+  if (Test-Path -LiteralPath $probeExe) { throw 'Recovery copy did not delete itself after exiting' }
+} finally {
+  Remove-Item -LiteralPath $probeExe -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $probeDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 $isUpdater = $updater.GetMethod('IsInstalledUpdaterPath', [System.Reflection.BindingFlags]'NonPublic, Static')
 $rootUpdate = Join-Path $root 'Update.exe'
 $otherUpdate = Join-Path $env:WINDIR 'Update.exe'

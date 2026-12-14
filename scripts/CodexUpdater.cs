@@ -17,8 +17,16 @@ using System.Threading;
 internal static class CodexUpdater
 {
     private const string DefaultFeed = "https://github.com/anlifex/CodexDesktop-Rebuild/releases/download/windows-update-feed";
+    // Keep in sync with DEFAULT_WINDOWS_UPDATE_PROXY_PREFIXES in patch-local-updater.js.
+    private static readonly string[] DefaultProxyPrefixes = { "https://ghfast.top/", "https://gh-proxy.com/", "https://ghproxy.net/" };
 
     private static int Main(string[] args)
+    {
+        try { return Run(args); }
+        finally { if (args.Contains("--temporary")) ScheduleSelfDelete(); }
+    }
+
+    private static int Run(string[] args)
     {
         try
         {
@@ -26,6 +34,7 @@ internal static class CodexUpdater
                 return WindowsInstall.Run(args);
             if (!args.Contains("--temporary"))
             {
+                RemoveStaleRecoveryCopies();
                 string temporary = Path.Combine(Path.GetTempPath(), "CodexUpdater-recovery-" + Guid.NewGuid().ToString("N") + ".exe");
                 File.Copy(Assembly.GetExecutingAssembly().Location, temporary, true);
                 Process.Start(new ProcessStartInfo(temporary, "--temporary") { UseShellExecute = true });
@@ -33,7 +42,8 @@ internal static class CodexUpdater
             }
 
             if (!AllocConsole()) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Could not open the recovery console");
-            Console.Title = "Codex Recovery Updater";
+            Console.Title = "Codex Recovery Updater " + UpdaterVersion();
+            Console.WriteLine("Codex Recovery Updater " + UpdaterVersion());
             string root = FindInstallRoot();
             if (root == null) return Fail("Codex is not installed for the current user.");
             while (IsCodexRunning(root))
@@ -190,6 +200,75 @@ internal static class CodexUpdater
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool AllocConsole();
 
+    // The release build stamps AssemblyInformationalVersion with the published rebuild version.
+    private static string UpdaterVersion()
+    {
+        var attribute = (AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(
+            Assembly.GetExecutingAssembly(), typeof(AssemblyInformationalVersionAttribute));
+        return attribute == null || string.IsNullOrEmpty(attribute.InformationalVersion) ? "dev" : attribute.InformationalVersion;
+    }
+
+    private static bool IsRecoveryCopy(string path)
+    {
+        string directory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
+        return string.Equals(directory.TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar),
+                StringComparison.OrdinalIgnoreCase)
+            && Regex.IsMatch(Path.GetFileName(path), @"^CodexUpdater-recovery-[0-9a-f]{32}\.exe$", RegexOptions.IgnoreCase);
+    }
+
+    // Copies from runs whose console was closed are left behind; running copies stay locked.
+    private static void RemoveStaleRecoveryCopies()
+    {
+        try
+        {
+            foreach (string file in Directory.GetFiles(Path.GetTempPath(), "CodexUpdater-recovery-*.exe"))
+            {
+                if (!IsRecoveryCopy(file)) continue;
+                try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static void ScheduleSelfDelete()
+    {
+        try
+        {
+            string self = Assembly.GetExecutingAssembly().Location;
+            if (string.IsNullOrEmpty(self) || !IsRecoveryCopy(self)) return;
+            Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                "/d /c ping -n 3 127.0.0.1 >nul & del /f /q \"" + self + "\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetTempPath(),
+            });
+        }
+        catch (Exception) { }
+    }
+
+    // Same order as the in-app updater: direct GitHub first, then the proxy prefixes
+    // (CODEX_REBUILD_UPDATE_PROXY_PREFIXES overrides them; an empty value disables proxies).
+    private static List<string> PackageUrls(string feed, string name)
+    {
+        string direct = feed.TrimEnd('/') + "/" + Uri.EscapeDataString(name);
+        string setting = Environment.GetEnvironmentVariable("CODEX_REBUILD_UPDATE_PROXY_PREFIXES");
+        IEnumerable<string> prefixes = setting == null ? DefaultProxyPrefixes
+            : setting.Split(new[] { ';', ',', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(value => value.Trim());
+        var proxies = new List<string>();
+        foreach (string prefix in prefixes.Where(value => value.Length > 0).Distinct().Take(10))
+        {
+            Uri parsed;
+            if (!Uri.TryCreate(prefix.Replace("{url}", direct), UriKind.Absolute, out parsed)
+                || parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps) continue;
+            proxies.Add(prefix.Contains("{url}") ? prefix.Replace("{url}", direct) : prefix.TrimEnd('/') + "/" + direct);
+        }
+        var urls = Environment.GetEnvironmentVariable("CODEX_REBUILD_UPDATE_PROXY_FIRST") == "1"
+            ? proxies.Concat(new[] { direct }) : new[] { direct }.Concat(proxies);
+        return urls.Distinct().ToList();
+    }
+
     private static string FindInstallRoot()
     {
         string directory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
@@ -304,7 +383,7 @@ internal static class CodexUpdater
         {
             try
             {
-                var request = (HttpWebRequest)WebRequest.Create(feed.TrimEnd('/') + "/RELEASES");
+                var request = (HttpWebRequest)WebRequest.Create(feed.TrimEnd('/') + "/RELEASES?t=" + DateTime.UtcNow.Ticks);
                 request.Timeout = 15000;
                 request.ReadWriteTimeout = 15000;
                 using (var response = request.GetResponse())
@@ -506,7 +585,7 @@ internal static class CodexUpdater
         {
             try
             {
-                var request = (HttpWebRequest)WebRequest.Create(feed.TrimEnd('/') + "/" + name);
+                var request = (HttpWebRequest)WebRequest.Create(feed.TrimEnd('/') + "/" + name + "?t=" + DateTime.UtcNow.Ticks);
                 request.Timeout = 15000;
                 request.ReadWriteTimeout = 15000;
                 using (var response = request.GetResponse())
@@ -594,13 +673,21 @@ internal static class CodexUpdater
             }
             else File.Delete(legacyPartial);
         }
+        if (File.Exists(partial) && new FileInfo(partial).Length == package.Size && MatchesPackage(partial, package))
+        {
+            Console.WriteLine("Using cached " + package.Name + " (" + FormatMegabytes(package.Size) + ").");
+            File.Move(partial, complete);
+            return;
+        }
         Console.WriteLine("Downloading " + package.Name + " (" + FormatMegabytes(package.Size) + ", resumes after connection loss)...");
         Exception lastError = null;
+        List<string> urls = PackageUrls(feed, package.Name);
         for (int attempt = 1; attempt <= 30; attempt++)
         {
+            string url = urls[(attempt - 1) % urls.Count];
             try
             {
-                DownloadAttempt(feed.TrimEnd('/') + "/" + package.Name, partial, package.Size);
+                DownloadAttempt(url, partial, package.Size);
                 if (new FileInfo(partial).Length < package.Size)
                     throw new IOException("Package download ended before all bytes arrived.");
                 if (!MatchesPackage(partial, package))
@@ -615,7 +702,7 @@ internal static class CodexUpdater
             {
                 if (!(error is WebException || error is IOException || error is InvalidDataException)) throw;
                 lastError = error;
-                Console.WriteLine("\nDownload interrupted (attempt " + attempt + "/30): " + error.Message);
+                Console.WriteLine("\nDownload interrupted (attempt " + attempt + "/30, " + new Uri(url).Host + "): " + error.Message);
                 if (attempt < 30) Thread.Sleep(3000);
             }
         }
