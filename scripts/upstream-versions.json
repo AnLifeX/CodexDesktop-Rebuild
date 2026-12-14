@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-14T00:42:53.553Z",
+  "updatedAt": "2026-12-14T05:14:40.692Z",
   "platforms": {
     "macOS-arm64": {
       "version": "26.707.62119",
@@ -13,9 +13,9 @@
       "version": "26.1209.41427",
       "internalAppVersion": "26.1209.41427",
       "msixVersion": "26.1209.5187.0",
-      "rebuildRevision": 0,
-      "releaseVersion": "26.1209.41427",
-      "packageVersion": "26.1209.41427",
+      "rebuildRevision": 1,
+      "releaseVersion": "26.1209.41427-r1",
+      "packageVersion": "26.1209.41428-rebuild0001",
       "build": ""
     }
   }
