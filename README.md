@@ -6,6 +6,26 @@
 - 下载：[GitHub Releases](https://github.com/AnLifeX/CodexDesktop-Rebuild/releases/latest)
 - Windows 更新源：[windows-update-feed](https://github.com/AnLifeX/CodexDesktop-Rebuild/releases/tag/windows-update-feed)
 
+> [!WARNING]
+> **26.1201 ~ 26.1209.41427 安装版缺少更新按钮，需要手动升级一次**
+>
+> 通过安装包或应用内更新装上以下版本的用户，顶部的"检查更新"按钮、侧栏的删除按钮等本项目新增的界面功能不会显示：
+> `26.1201.41126`、`26.1209.22210`、`26.1209.32027`、`26.1209.41427`
+>
+> 原因是打包时漏掉了上游新拆分出来的界面资源，程序加载的是官方原版界面。软件本身可以正常使用，数据和设置不受影响；便携版 zip 不受影响。
+>
+> **方式一：运行自带的更新器**
+>
+> 按 `Win + R`，粘贴下面的路径后回车：
+>
+> `%LOCALAPPDATA%\Programs\Codex\CodexUpdater.exe`
+>
+> **方式二：下载救援更新器**
+>
+> 找不到上面的文件，或者不想找时，下载 [CodexUpdater-win-x64.zip](https://github.com/AnLifeX/CodexDesktop-Rebuild/releases/latest/download/CodexUpdater-win-x64.zip)，解压到任意位置后运行 `CodexUpdater.exe`，它会自动找到安装目录。
+>
+> 两种方式效果相同。如果 Codex 正在运行，按更新器窗口的提示输入 `F` 关闭即可。更新完成后重新打开 Codex，顶部菜单栏"帮助"右侧出现"检查更新"，就说明已经恢复；以后照常在应用内更新即可。
+
 ## 核心优化
 
 - **独立 Windows 自动更新**：使用本仓库自己的更新源，支持断点续传、下载校验和代理加速。
