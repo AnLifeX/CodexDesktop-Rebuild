@@ -7,6 +7,7 @@ using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 [assembly: AssemblyTitle("Codex Recovery Updater")]
@@ -52,21 +53,45 @@ internal static class CodexUpdater
             catch (IOException) { if (existingUpdate == null) throw; releases = ""; }
             var packageSizes = ParsePackageSizes(releases);
             string logPath = Path.Combine(root, "Squirrel-Update.log");
-            if (existingUpdate == null) feed = PrepareLocalFeed(root, feed, releases);
-            long logPosition = File.Exists(logPath) ? new FileInfo(logPath).Length : 0;
-            if (existingUpdate != null) logPosition = Math.Max(0, logPosition - 65536);
-            string pendingLog = "";
-            Console.WriteLine(existingUpdate == null ? "Checking for updates..." :
-                "Monitoring existing update (PID " + existingUpdate.Id + ")...");
-            IntPtr job = CreateKillOnCloseJob();
-            try
+            LocalFeed local = existingUpdate == null ? PrepareLocalFeed(root, feed, releases, true) : null;
+            string error = RunUpdate(updateExe, local == null ? feed : local.Directory, root, packageSizes, logPath, existingUpdate);
+            if (error != null && local != null && local.Delta)
             {
-                using (Process update = existingUpdate ?? Process.Start(new ProcessStartInfo(updateExe, "--update=\"" + feed + "\"")
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                }))
-                {
+                Console.WriteLine("Delta update failed (" + error + ").");
+                Console.WriteLine("Switching to the full package...");
+                local = PrepareLocalFeed(root, feed, releases, false);
+                error = RunUpdate(updateExe, local.Directory, root, packageSizes, logPath, null);
+            }
+            if (error != null) return Fail(error);
+            Console.WriteLine("Update completed.");
+            FinishRecoveryCleanup(root);
+
+            Process.Start(new ProcessStartInfo(updateExe, "--processStart ChatGPT.exe") { UseShellExecute = false, CreateNoWindow = true });
+            return 0;
+        }
+        catch (Exception error)
+        {
+            return Fail(error.Message);
+        }
+    }
+
+    private static string RunUpdate(string updateExe, string feed, string root, Dictionary<string, long> packageSizes,
+        string logPath, Process existingUpdate)
+    {
+        long logPosition = File.Exists(logPath) ? new FileInfo(logPath).Length : 0;
+        if (existingUpdate != null) logPosition = Math.Max(0, logPosition - 65536);
+        string pendingLog = "";
+        Console.WriteLine(existingUpdate == null ? "Checking for updates..." :
+            "Monitoring existing update (PID " + existingUpdate.Id + ")...");
+        IntPtr job = CreateKillOnCloseJob();
+        try
+        {
+            using (Process update = existingUpdate ?? Process.Start(new ProcessStartInfo(updateExe, "--update=\"" + feed + "\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            }))
+            {
                 if (!AssignProcessToJobObject(job, update.Handle))
                 {
                     if (existingUpdate == null && !update.HasExited) update.Kill();
@@ -154,20 +179,12 @@ internal static class CodexUpdater
                     }
                 } while (!update.WaitForExit(1000));
                 if (progressWidth > 0) Console.WriteLine();
-                if (update.ExitCode != 0) return Fail("Update.exe failed with exit code " + update.ExitCode +
-                    (lastDownloadError == null ? ". See " + logPath : ": " + lastDownloadError));
-                }
+                if (update.ExitCode != 0) return "Update.exe failed with exit code " + update.ExitCode +
+                    (lastDownloadError == null ? ". See " + logPath : ": " + lastDownloadError);
             }
-            finally { CloseHandle(job); }
-            Console.WriteLine("Update completed.");
-
-            Process.Start(new ProcessStartInfo(updateExe, "--processStart ChatGPT.exe") { UseShellExecute = false, CreateNoWindow = true });
-            return 0;
         }
-        catch (Exception error)
-        {
-            return Fail(error.Message);
-        }
+        finally { CloseHandle(job); }
+        return null;
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -307,76 +324,342 @@ internal static class CodexUpdater
 
     private sealed class FullPackage
     {
-        public string Line, Name, Sha1;
+        public string Line, Name, Sha1, Version;
         public long Size;
     }
+
+    private sealed class LocalFeed
+    {
+        public string Directory;
+        public bool Delta;
+    }
+
+    private sealed class DeltaEdge
+    {
+        public string FromVersion, ToVersion, Name, Sha1;
+        public long Size;
+    }
+
+    private sealed class DeltaManifest
+    {
+        public long SchemaVersion;
+        public string LatestVersion, FullName, FullSha1, FullVersion;
+        public long FullSize;
+        public List<DeltaEdge> Deltas = new List<DeltaEdge>();
+    }
+
+    private static FullPackage ParseReleaseLine(string line)
+    {
+        string[] parts = line.Trim().TrimStart('﻿').Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        long size;
+        if (parts.Length != 3 || !parts[1].StartsWith("Codex-", StringComparison.OrdinalIgnoreCase)
+            || !parts[1].EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase)
+            || Path.GetFileName(parts[1]) != parts[1] || parts[0].Length != 40
+            || !parts[0].All(Uri.IsHexDigit) || !long.TryParse(parts[2], out size) || size <= 0) return null;
+        string version = parts[1].Substring("Codex-".Length, parts[1].Length - "Codex-".Length - ".nupkg".Length);
+        if (version.EndsWith("-full", StringComparison.OrdinalIgnoreCase)) version = version.Substring(0, version.Length - "-full".Length);
+        else if (version.EndsWith("-delta", StringComparison.OrdinalIgnoreCase)) version = version.Substring(0, version.Length - "-delta".Length);
+        if (version.Length == 0) return null;
+        return new FullPackage { Line = string.Join(" ", parts), Name = parts[1], Sha1 = parts[0], Size = size, Version = version };
+    }
+
+    private static bool IsFullName(string name) { return name.EndsWith("-full.nupkg", StringComparison.OrdinalIgnoreCase); }
+    private static bool IsDeltaName(string name) { return name.EndsWith("-delta.nupkg", StringComparison.OrdinalIgnoreCase); }
 
     private static FullPackage LatestFullPackage(string releases)
     {
         FullPackage latest = null;
         foreach (string line in releases.Split('\n'))
         {
-            string[] parts = line.Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-            long size;
-            if (parts.Length != 3 || !parts[1].StartsWith("Codex-", StringComparison.OrdinalIgnoreCase)
-                || !parts[1].EndsWith("-full.nupkg", StringComparison.OrdinalIgnoreCase)
-                || parts[1].Length <= "Codex--full.nupkg".Length
-                || Path.GetFileName(parts[1]) != parts[1] || parts[0].Length != 40
-                || !parts[0].All(Uri.IsHexDigit) || !long.TryParse(parts[2], out size) || size <= 0) continue;
-            latest = new FullPackage { Line = line.Trim(), Name = parts[1], Sha1 = parts[0], Size = size };
+            FullPackage package = ParseReleaseLine(line);
+            if (package != null && IsFullName(package.Name)) latest = package;
         }
         if (latest == null) throw new InvalidDataException("Update feed has no valid full package.");
         return latest;
     }
 
-    private static string PrepareLocalFeed(string root, string feed, string releases)
+    // Mirrors compareVersions in the in-app updater: X.Y.(Z+1)-rebuildNNNN sorts as X.Y.Z-rN.
+    private static long[] ParseVersionParts(string value)
+    {
+        Match match = Regex.Match(value ?? "", @"^(\d+)\.(\d+)\.(\d+)-rebuild(\d{4})$", RegexOptions.IgnoreCase);
+        if (match.Success)
+            return new[] { long.Parse(match.Groups[1].Value), long.Parse(match.Groups[2].Value),
+                long.Parse(match.Groups[3].Value) - 1, long.Parse(match.Groups[4].Value) };
+        match = Regex.Match(value ?? "", @"^(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?$", RegexOptions.IgnoreCase);
+        if (match.Success)
+            return new[] { long.Parse(match.Groups[1].Value), long.Parse(match.Groups[2].Value),
+                long.Parse(match.Groups[3].Value), match.Groups[4].Success ? long.Parse(match.Groups[4].Value) : 0 };
+        return null;
+    }
+
+    private static int CompareVersions(string a, string b)
+    {
+        long[] left = ParseVersionParts(a), right = ParseVersionParts(b);
+        if (left == null || right == null)
+        {
+            left = Regex.Split(a ?? "", "[^0-9]+").Where(part => part.Length > 0).Select(long.Parse).ToArray();
+            right = Regex.Split(b ?? "", "[^0-9]+").Where(part => part.Length > 0).Select(long.Parse).ToArray();
+        }
+        for (int i = 0; i < Math.Max(left.Length, right.Length); i++)
+        {
+            long x = i < left.Length ? left[i] : 0, y = i < right.Length ? right[i] : 0;
+            if (x != y) return x < y ? -1 : 1;
+        }
+        return 0;
+    }
+
+    private static Dictionary<string, string> ParseJsonFields(string objectBody)
+    {
+        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (Match field in Regex.Matches(objectBody, "\"(\\w+)\"\\s*:\\s*(?:\"((?:[^\"\\\\]|\\\\.)*)\"|(-?\\d+))"))
+            fields[field.Groups[1].Value] = field.Groups[2].Success ? field.Groups[2].Value : field.Groups[3].Value;
+        return fields;
+    }
+
+    // delta-chain.json is generated by prepare-windows-update-feed.js; it only holds flat string/number objects.
+    private static DeltaManifest ParseDeltaManifest(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        Match full = Regex.Match(text, "\"full\"\\s*:\\s*\\{([^{}]*)\\}");
+        Match deltas = Regex.Match(text, "\"deltas\"\\s*:\\s*\\[([^\\[\\]]*)\\]");
+        if (!full.Success || !deltas.Success) return null;
+        string outer = text.Remove(deltas.Index, deltas.Length).Remove(full.Index < deltas.Index ? full.Index : full.Index - deltas.Length, full.Length);
+        Dictionary<string, string> top = ParseJsonFields(outer), fullFields = ParseJsonFields(full.Groups[1].Value);
+        long schema, fullSize;
+        string latest;
+        if (!top.ContainsKey("schemaVersion") || !long.TryParse(top["schemaVersion"], out schema)
+            || !top.TryGetValue("latestVersion", out latest)
+            || !fullFields.ContainsKey("size") || !long.TryParse(fullFields["size"], out fullSize)) return null;
+        var manifest = new DeltaManifest { SchemaVersion = schema, LatestVersion = latest, FullSize = fullSize };
+        fullFields.TryGetValue("fileName", out manifest.FullName);
+        fullFields.TryGetValue("sha1", out manifest.FullSha1);
+        fullFields.TryGetValue("version", out manifest.FullVersion);
+        foreach (Match entry in Regex.Matches(deltas.Groups[1].Value, "\\{([^{}]*)\\}"))
+        {
+            Dictionary<string, string> fields = ParseJsonFields(entry.Groups[1].Value);
+            string from, to, name, sha1, sizeText;
+            long size;
+            if (!fields.TryGetValue("fromVersion", out from) || !fields.TryGetValue("toVersion", out to)
+                || !fields.TryGetValue("fileName", out name) || !fields.TryGetValue("sha1", out sha1)
+                || !fields.TryGetValue("size", out sizeText) || !long.TryParse(sizeText, out size)) return null;
+            manifest.Deltas.Add(new DeltaEdge { FromVersion = from, ToVersion = to, Name = name, Sha1 = sha1, Size = size });
+        }
+        return manifest;
+    }
+
+    // Same rules as selectReleasePlan in the in-app updater: a complete, continuous chain smaller than the full package.
+    private static List<FullPackage> PlanDeltaChain(string releases, string manifestText, string currentVersion)
+    {
+        List<FullPackage> items = releases.Split('\n').Select(ParseReleaseLine).Where(item => item != null).ToList();
+        FullPackage full = null;
+        foreach (FullPackage item in items)
+            if (IsFullName(item.Name) && (full == null || CompareVersions(item.Version, full.Version) > 0)) full = item;
+        DeltaManifest manifest = ParseDeltaManifest(manifestText);
+        if (full == null || manifest == null || manifest.SchemaVersion != 1 || manifest.LatestVersion != full.Version) return null;
+        if (manifest.FullName != full.Name || !string.Equals(manifest.FullSha1, full.Sha1, StringComparison.OrdinalIgnoreCase)
+            || manifest.FullSize != full.Size || manifest.FullVersion != full.Version) return null;
+        for (int i = 0; i < manifest.Deltas.Count; i++)
+            for (int j = 0; j < i; j++)
+                if (CompareVersions(manifest.Deltas[i].FromVersion, manifest.Deltas[j].FromVersion) == 0) return null;
+
+        string cursor = currentVersion;
+        var chain = new List<FullPackage>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        while (CompareVersions(cursor, full.Version) < 0)
+        {
+            if (!seen.Add(cursor)) return null;
+            string from = cursor;
+            DeltaEdge edge = manifest.Deltas.FirstOrDefault(candidate => CompareVersions(candidate.FromVersion, from) == 0);
+            if (edge == null || CompareVersions(edge.ToVersion, cursor) <= 0 || CompareVersions(edge.ToVersion, full.Version) > 0) return null;
+            FullPackage delta = items.FirstOrDefault(candidate => IsDeltaName(candidate.Name) && candidate.Version == edge.ToVersion
+                && candidate.Name == edge.Name && string.Equals(candidate.Sha1, edge.Sha1, StringComparison.OrdinalIgnoreCase)
+                && candidate.Size == edge.Size);
+            if (delta == null) return null;
+            chain.Add(delta);
+            total += delta.Size;
+            cursor = edge.ToVersion;
+        }
+        if (CompareVersions(cursor, full.Version) != 0 || chain.Count == 0 || total >= full.Size) return null;
+        return chain;
+    }
+
+    // Squirrel applies deltas on top of the newest full package recorded in packages\RELEASES.
+    private static FullPackage LatestLocalPackage(string root)
+    {
+        string path = Path.Combine(root, "packages", "RELEASES");
+        if (!File.Exists(path)) return null;
+        FullPackage latest = null;
+        foreach (string line in File.ReadAllLines(path))
+        {
+            FullPackage package = ParseReleaseLine(line);
+            if (package == null || IsDeltaName(package.Name)) continue;
+            if (latest == null || CompareVersions(package.Version, latest.Version) > 0) latest = package;
+        }
+        return latest;
+    }
+
+#pragma warning disable
+    private static string ReadOptionalFeedFile(string feed, string name)
+    {
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            try
+            {
+                var request = (HttpWebRequest)WebRequest.Create(feed.TrimEnd('/') + "/" + name);
+                request.Timeout = 15000;
+                request.ReadWriteTimeout = 15000;
+                using (var response = request.GetResponse())
+                using (var reader = new StreamReader(response.GetResponseStream()))
+                    return reader.ReadToEnd();
+            }
+            catch (WebException) { if (attempt < 3) Thread.Sleep(2000); }
+            catch (IOException) { if (attempt < 3) Thread.Sleep(2000); }
+        }
+        return null;
+    }
+#pragma warning restore
+
+    private static List<FullPackage> PlanRecoveryDeltas(string root, string feed, string releases)
+    {
+        FullPackage installed = LatestLocalPackage(root);
+        if (installed == null) { Console.WriteLine("No installed base package was found; using the full package."); return null; }
+        string manifest = ReadOptionalFeedFile(feed, "delta-chain.json");
+        if (manifest == null) { Console.WriteLine("Delta chain is unavailable; using the full package."); return null; }
+        List<FullPackage> chain = PlanDeltaChain(releases, manifest, installed.Version);
+        if (chain == null) { Console.WriteLine("No complete delta chain from " + installed.Version + "; using the full package."); return null; }
+        Console.WriteLine("Verifying installed base package " + installed.Name + "...");
+        if (!MatchesPackage(Path.Combine(root, "packages", installed.Name), installed))
+        {
+            Console.WriteLine("Installed base package is missing or damaged; using the full package.");
+            return null;
+        }
+        return chain;
+    }
+
+    private static string FormatMegabytes(long bytes) { return string.Format("{0:F1} MB", bytes / 1048576.0); }
+
+    private static void ClearStaleDownloads(string directory, IEnumerable<string> keep)
+    {
+        var names = new HashSet<string>(keep, StringComparer.OrdinalIgnoreCase);
+        foreach (string file in Directory.GetFiles(directory))
+        {
+            string name = Path.GetFileName(file);
+            if (name.Equals("RELEASES", StringComparison.OrdinalIgnoreCase) || names.Contains(name)
+                || name.EndsWith(".partial", StringComparison.OrdinalIgnoreCase) && names.Contains(name.Substring(0, name.Length - ".partial".Length)))
+                continue;
+            try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    // Same layout as the in-app updater: downloads resume from update-cache\<package>.partial,
+    // so progress is shared between in-app updates and recovery runs.
+    private static string CachePartialPath(string root, string name)
+    {
+        return Path.Combine(root, "update-cache", name + ".partial");
+    }
+
+    // After an update the in-app flow drops its sources; packages for the installed or older
+    // versions are never needed again, wherever they were left behind.
+    private static void FinishRecoveryCleanup(string root)
+    {
+        try { Directory.Delete(Path.Combine(root, "recovery-download"), true); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        FullPackage installed = LatestLocalPackage(root);
+        string cache = Path.Combine(root, "update-cache");
+        if (installed == null || !Directory.Exists(cache)) return;
+        foreach (string file in Directory.GetFiles(cache))
+        {
+            Match match = Regex.Match(Path.GetFileName(file), @"^Codex-(.+)-(?:full|delta)\.nupkg(?:\.partial)?$", RegexOptions.IgnoreCase);
+            if (!match.Success || CompareVersions(match.Groups[1].Value, installed.Version) > 0) continue;
+            try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static void DownloadVerified(string feed, string root, string directory, FullPackage package)
+    {
+        string complete = Path.Combine(directory, package.Name);
+        string partial = CachePartialPath(root, package.Name);
+        if (MatchesPackage(complete, package)) return;
+        if (File.Exists(complete)) File.Delete(complete);
+        Directory.CreateDirectory(Path.GetDirectoryName(partial));
+        string legacyPartial = complete + ".partial";
+        if (File.Exists(legacyPartial))
+        {
+            if (!File.Exists(partial) || new FileInfo(legacyPartial).Length > new FileInfo(partial).Length)
+            {
+                if (File.Exists(partial)) File.Delete(partial);
+                File.Move(legacyPartial, partial);
+            }
+            else File.Delete(legacyPartial);
+        }
+        Console.WriteLine("Downloading " + package.Name + " (" + FormatMegabytes(package.Size) + ", resumes after connection loss)...");
+        Exception lastError = null;
+        for (int attempt = 1; attempt <= 30; attempt++)
+        {
+            try
+            {
+                DownloadAttempt(feed.TrimEnd('/') + "/" + package.Name, partial, package.Size);
+                if (new FileInfo(partial).Length < package.Size)
+                    throw new IOException("Package download ended before all bytes arrived.");
+                if (!MatchesPackage(partial, package))
+                {
+                    File.Delete(partial);
+                    throw new InvalidDataException("Downloaded package failed SHA1 verification.");
+                }
+                File.Move(partial, complete);
+                return;
+            }
+            catch (Exception error)
+            {
+                if (!(error is WebException || error is IOException || error is InvalidDataException)) throw;
+                lastError = error;
+                Console.WriteLine("\nDownload interrupted (attempt " + attempt + "/30): " + error.Message);
+                if (attempt < 30) Thread.Sleep(3000);
+            }
+        }
+        throw new IOException("Download could not complete; the partial file is saved for the next attempt. " + lastError.Message, lastError);
+    }
+
+    private static LocalFeed PrepareLocalFeed(string root, string feed, string releases, bool allowDelta)
     {
         FullPackage package = LatestFullPackage(releases);
         string directory = Path.Combine(root, "recovery-download");
         Directory.CreateDirectory(directory);
-        string complete = Path.Combine(directory, package.Name);
-        string partial = complete + ".partial";
-        string version = package.Name.Substring("Codex-".Length,
-            package.Name.Length - "Codex-".Length - "-full.nupkg".Length);
+        string releasesPath = Path.Combine(directory, "RELEASES");
         string installedReleases = Path.Combine(root, "packages", "RELEASES");
-        bool installed = Directory.Exists(Path.Combine(root, "app-" + version))
-            && File.Exists(installedReleases)
-            && File.ReadAllLines(installedReleases).Any(line => string.Equals(line.Trim(), package.Line, StringComparison.OrdinalIgnoreCase));
-        if (installed) Console.WriteLine("Latest version is already installed.");
-        else if (!MatchesPackage(complete, package))
+        FullPackage local = LatestLocalPackage(root);
+        bool installed = Directory.Exists(Path.Combine(root, "app-" + package.Version))
+            && (File.Exists(installedReleases)
+                && File.ReadAllLines(installedReleases).Any(line => string.Equals(line.Trim(), package.Line, StringComparison.OrdinalIgnoreCase))
+                || local != null && CompareVersions(local.Version, package.Version) >= 0);
+        if (installed)
         {
-            if (File.Exists(complete)) File.Delete(complete);
-            Console.WriteLine("Downloading " + package.Name + " (resumes after connection loss)...");
-            Exception lastError = null;
-            for (int attempt = 1; attempt <= 30; attempt++)
-            {
-                try
-                {
-                    DownloadAttempt(feed.TrimEnd('/') + "/" + package.Name, partial, package.Size);
-                    if (new FileInfo(partial).Length < package.Size)
-                        throw new IOException("Package download ended before all bytes arrived.");
-                    if (!MatchesPackage(partial, package))
-                    {
-                        File.Delete(partial);
-                        throw new InvalidDataException("Downloaded package failed SHA1 verification.");
-                    }
-                    File.Move(partial, complete);
-                    break;
-                }
-                catch (Exception error)
-                {
-                    if (!(error is WebException || error is IOException || error is InvalidDataException)) throw;
-                    lastError = error;
-                    Console.WriteLine("\nDownload interrupted (attempt " + attempt + "/30): " + error.Message);
-                    if (attempt < 30) Thread.Sleep(3000);
-                }
-            }
-            if (!MatchesPackage(complete, package))
-                throw new IOException("Download could not complete; the partial file is saved for the next attempt. " + lastError.Message, lastError);
+            Console.WriteLine("Latest version is already installed.");
+            ClearStaleDownloads(directory, new string[0]);
+            File.WriteAllText(releasesPath, package.Line + "\n");
+            return new LocalFeed { Directory = directory, Delta = false };
         }
-        File.WriteAllText(Path.Combine(directory, "RELEASES"), package.Line + "\n");
-        if (!installed) Console.WriteLine("Package verified; installing from local file...");
-        return directory;
+
+        List<FullPackage> chain = allowDelta ? PlanRecoveryDeltas(root, feed, releases) : null;
+        if (chain != null)
+        {
+            Console.WriteLine("Using " + chain.Count + " delta package(s), " + FormatMegabytes(chain.Sum(item => item.Size))
+                + " instead of the " + FormatMegabytes(package.Size) + " full package.");
+            ClearStaleDownloads(directory, chain.Select(item => item.Name));
+            foreach (FullPackage delta in chain) DownloadVerified(feed, root, directory, delta);
+            // The full entry lets Squirrel size-check the chain; it is only fetched if the deltas fail.
+            File.WriteAllText(releasesPath, string.Join("\n", chain.Select(item => item.Line)) + "\n" + package.Line + "\n");
+            Console.WriteLine("Delta packages verified; installing from local files...");
+            return new LocalFeed { Directory = directory, Delta = true };
+        }
+
+        ClearStaleDownloads(directory, new[] { package.Name });
+        DownloadVerified(feed, root, directory, package);
+        File.WriteAllText(releasesPath, package.Line + "\n");
+        Console.WriteLine("Package verified; installing from local file...");
+        return new LocalFeed { Directory = directory, Delta = false };
     }
 
 #pragma warning disable

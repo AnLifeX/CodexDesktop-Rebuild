@@ -24,6 +24,95 @@ if ($sizes['Codex-1-delta.nupkg'] -ne 2527973 -or $sizes['Codex-1.nupkg'] -ne 81
 $latestFull = $updater.GetMethod('LatestFullPackage', [System.Reflection.BindingFlags]'NonPublic, Static')
 $package = $latestFull.Invoke($null, [object[]]@("AAA Codex-1-delta.nupkg 25`n0123456789abcdef0123456789abcdef01234567 Codex-2-full.nupkg 256`n"))
 if ($package.Name -ne 'Codex-2-full.nupkg' -or $package.Size -ne 256) { throw 'Wrong full package selected' }
+$compare = $updater.GetMethod('CompareVersions', [System.Reflection.BindingFlags]'NonPublic, Static')
+foreach ($case in @(
+  @('26.1209.41428-rebuild0001', '26.1209.41427', 1),
+  @('26.1209.41428-rebuild0001', '26.1209.41427-r1', 0),
+  @('26.1209.41427-r1', '26.1209.41427-r2', -1),
+  @('26.1209.22210', '26.1201.41126', 1)
+)) {
+  $actual = [Math]::Sign([int]$compare.Invoke($null, [object[]]@($case[0], $case[1])))
+  if ($actual -ne $case[2]) { throw "Wrong version order: $($case[0]) vs $($case[1])" }
+}
+
+$sha = { param($c) ($c * 40) }
+$feedReleases = @(
+  "$(& $sha 'a') Codex-26.1209.32027-delta.nupkg 35729993",
+  "$(& $sha 'b') Codex-26.1209.41427-delta.nupkg 47054360",
+  "$(& $sha 'c') Codex-26.1209.41428-rebuild0001-delta.nupkg 1963750",
+  "$(& $sha 'd') Codex-26.1209.41428-rebuild0001-full.nupkg 745270140"
+) -join "`n"
+$manifest = @"
+{
+  "schemaVersion": 1,
+  "latestVersion": "26.1209.41428-rebuild0001",
+  "full": { "fileName": "Codex-26.1209.41428-rebuild0001-full.nupkg", "sha1": "$(& $sha 'd')", "size": 745270140, "version": "26.1209.41428-rebuild0001" },
+  "deltas": [
+    { "fileName": "Codex-26.1209.32027-delta.nupkg", "fromVersion": "26.1209.22210", "sha1": "$(& $sha 'a')", "size": 35729993, "toVersion": "26.1209.32027" },
+    { "fileName": "Codex-26.1209.41427-delta.nupkg", "fromVersion": "26.1209.32027", "sha1": "$(& $sha 'b')", "size": 47054360, "toVersion": "26.1209.41427" },
+    { "fileName": "Codex-26.1209.41428-rebuild0001-delta.nupkg", "fromVersion": "26.1209.41427", "sha1": "$(& $sha 'c')", "size": 1963750, "toVersion": "26.1209.41428-rebuild0001" }
+  ]
+}
+"@
+$plan = $updater.GetMethod('PlanDeltaChain', [System.Reflection.BindingFlags]'NonPublic, Static')
+$chain = $plan.Invoke($null, [object[]]@($feedReleases, $manifest, '26.1209.41427'))
+if (@($chain).Count -ne 1 -or $chain[0].Name -ne 'Codex-26.1209.41428-rebuild0001-delta.nupkg') { throw 'Wrong single-step delta chain' }
+$chain = $plan.Invoke($null, [object[]]@($feedReleases, $manifest, '26.1209.22210'))
+if ((@($chain) | ForEach-Object Name) -join ',' -ne 'Codex-26.1209.32027-delta.nupkg,Codex-26.1209.41427-delta.nupkg,Codex-26.1209.41428-rebuild0001-delta.nupkg') {
+  throw 'Wrong multi-step delta chain'
+}
+if ($null -ne $plan.Invoke($null, [object[]]@($feedReleases, $manifest, '26.1201.41126'))) { throw 'A missing delta edge must fall back to the full package' }
+if ($null -ne $plan.Invoke($null, [object[]]@($feedReleases, $manifest.Replace('"latestVersion": "26.1209.41428-rebuild0001"', '"latestVersion": "26.1209.41427"'), '26.1209.41427'))) {
+  throw 'A stale delta manifest must fall back to the full package'
+}
+if ($null -ne $plan.Invoke($null, [object[]]@($feedReleases.Replace('745270140', '1000'), $manifest.Replace('745270140', '1000'), '26.1209.22210'))) {
+  throw 'A delta chain larger than the full package must not be used'
+}
+if ($null -ne $plan.Invoke($null, [object[]]@($feedReleases, 'not json', '26.1209.41427'))) { throw 'Invalid manifest must fall back to the full package' }
+
+$localRoot = Join-Path ([IO.Path]::GetTempPath()) ('codex-updater-local-' + [guid]::NewGuid().ToString('N'))
+try {
+  New-Item -ItemType Directory -Path (Join-Path $localRoot 'packages') | Out-Null
+  [IO.File]::WriteAllText((Join-Path $localRoot 'packages\RELEASES'),
+    [char]0xFEFF + "$(& $sha 'e') Codex-26.1209.32027.nupkg 10`n$(& $sha 'f') Codex-26.1209.41427.nupkg 11`n$(& $sha 'c') Codex-26.1209.41428-rebuild0001-delta.nupkg 12")
+  $latestLocal = $updater.GetMethod('LatestLocalPackage', [System.Reflection.BindingFlags]'NonPublic, Static').Invoke($null, [object[]]@("$localRoot"))
+  if ($latestLocal.Version -ne '26.1209.41427' -or $latestLocal.Name -ne 'Codex-26.1209.41427.nupkg') { throw "Wrong installed base package: $($latestLocal.Name)" }
+
+  $downloads = Join-Path $localRoot 'recovery-download'
+  New-Item -ItemType Directory -Path $downloads | Out-Null
+  foreach ($name in 'Codex-old-full.nupkg', 'Codex-keep-delta.nupkg', 'Codex-keep-delta.nupkg.partial', 'Codex-other.nupkg.partial', 'RELEASES') {
+    [IO.File]::WriteAllText((Join-Path $downloads $name), 'x')
+  }
+  $updater.GetMethod('ClearStaleDownloads', [System.Reflection.BindingFlags]'NonPublic, Static').Invoke($null, [object[]]@("$downloads", [string[]]@('Codex-keep-delta.nupkg'))) | Out-Null
+  $left = (Get-ChildItem $downloads | ForEach-Object Name | Sort-Object) -join ','
+  if ($left -ne 'Codex-keep-delta.nupkg,Codex-keep-delta.nupkg.partial,RELEASES') { throw "Wrong stale download cleanup: $left" }
+
+  # A package the in-app updater already finished in update-cache is reused without touching the network.
+  $content = [Text.Encoding]::ASCII.GetBytes('cached delta package')
+  $cachedSha = [BitConverter]::ToString([Security.Cryptography.SHA1]::Create().ComputeHash($content)).Replace('-', '')
+  $cachedLine = "$cachedSha Codex-26.1209.41428-rebuild0001-delta.nupkg $($content.Length)"
+  $cached = $updater.GetMethod('ParseReleaseLine', [System.Reflection.BindingFlags]'NonPublic, Static').Invoke($null, @($cachedLine))
+  New-Item -ItemType Directory -Path (Join-Path $localRoot 'update-cache') | Out-Null
+  [IO.File]::WriteAllBytes((Join-Path $localRoot 'update-cache\Codex-26.1209.41428-rebuild0001-delta.nupkg.partial'), $content)
+  $download = $updater.GetMethod('DownloadVerified', [System.Reflection.BindingFlags]'NonPublic, Static')
+  $download.Invoke($null, @('http://127.0.0.1:9/unreachable', "$localRoot", "$downloads", $cached)) | Out-Null
+  if (-not (Test-Path (Join-Path $downloads 'Codex-26.1209.41428-rebuild0001-delta.nupkg')) -or
+      (Test-Path (Join-Path $localRoot 'update-cache\Codex-26.1209.41428-rebuild0001-delta.nupkg.partial'))) {
+    throw 'Completed update-cache package was not reused'
+  }
+
+  # A partial left by an older recovery updater moves into the shared cache instead of restarting.
+  Remove-Item (Join-Path $downloads 'Codex-26.1209.41428-rebuild0001-delta.nupkg')
+  [IO.File]::WriteAllBytes((Join-Path $downloads 'Codex-26.1209.41428-rebuild0001-delta.nupkg.partial'), $content)
+  $download.Invoke($null, @('http://127.0.0.1:9/unreachable', "$localRoot", "$downloads", $cached)) | Out-Null
+  if (-not (Test-Path (Join-Path $downloads 'Codex-26.1209.41428-rebuild0001-delta.nupkg')) -or
+      (Test-Path (Join-Path $downloads 'Codex-26.1209.41428-rebuild0001-delta.nupkg.partial'))) {
+    throw 'Legacy recovery partial was not reused'
+  }
+} finally {
+  Remove-Item -LiteralPath $localRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 $isUpdater = $updater.GetMethod('IsInstalledUpdaterPath', [System.Reflection.BindingFlags]'NonPublic, Static')
 $rootUpdate = Join-Path $root 'Update.exe'
 $otherUpdate = Join-Path $env:WINDIR 'Update.exe'
@@ -126,4 +215,4 @@ try {
 } finally {
   Remove-Item -LiteralPath $guiExe -ErrorAction SilentlyContinue
 }
-Write-Output 'CodexUpdater process scope, feed parsing, resumable download, log reading, and GUI maintenance entry passed'
+Write-Output 'CodexUpdater process scope, feed parsing, delta planning, download cleanup, resumable download, log reading, and GUI maintenance entry passed'

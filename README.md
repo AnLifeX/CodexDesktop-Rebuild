@@ -14,17 +14,15 @@
 >
 > 原因是打包时漏掉了上游新拆分出来的界面资源，程序加载的是官方原版界面。软件本身可以正常使用，数据和设置不受影响；便携版 zip 不受影响。
 >
-> **方式一：运行自带的更新器**
+> **方式一：下载最新的救援更新器（推荐）**
 >
-> 按 `Win + R`，粘贴下面的路径后回车：
+> 下载 [CodexUpdater-win-x64.zip](https://github.com/AnLifeX/CodexDesktop-Rebuild/releases/latest/download/CodexUpdater-win-x64.zip)，解压到任意位置后运行 `CodexUpdater.exe`。它会自动找到安装目录，并和应用内更新一样优先下载增量包（从 `26.1209.41427` 升级只需约 2 MB），更新完成后自动清理下载缓存。
 >
-> `%LOCALAPPDATA%\Programs\Codex\CodexUpdater.exe`
+> **方式二：运行自带的更新器**
 >
-> **方式二：下载救援更新器**
+> 不方便下载时，按 `Win + R`，粘贴 `%LOCALAPPDATA%\Programs\Codex\CodexUpdater.exe` 后回车。注意：这些版本自带的是旧版更新器，会下载约 745 MB 的完整包，网速慢时需要较长时间。
 >
-> 找不到上面的文件，或者不想找时，下载 [CodexUpdater-win-x64.zip](https://github.com/AnLifeX/CodexDesktop-Rebuild/releases/latest/download/CodexUpdater-win-x64.zip)，解压到任意位置后运行 `CodexUpdater.exe`，它会自动找到安装目录。
->
-> 两种方式效果相同。如果 Codex 正在运行，按更新器窗口的提示输入 `F` 关闭即可。更新完成后重新打开 Codex，顶部菜单栏"帮助"右侧出现"检查更新"，就说明已经恢复；以后照常在应用内更新即可。
+> 如果 Codex 正在运行，按更新器窗口的提示输入 `F` 关闭即可。更新完成后重新打开 Codex，顶部菜单栏"帮助"右侧出现"检查更新"，就说明已经恢复；以后照常在应用内更新即可。
 
 ## 核心优化
 
@@ -144,7 +142,7 @@ $env:CODEX_REBUILD_UPDATE_PROXY_FIRST = "1"
 
 从旧版本升级时，更新器会自动根据当前版本、残差链完整性和下载大小选择最合适的包，无需手动逐版安装。
 
-从本版本开始，安装包、full 包和 delta 包都包含 `CodexUpdater.exe`。正常安装或更新完成后，它会同步到安装根目录（新目录为 `%LOCALAPPDATA%\Programs\Codex`），并随以后更新自动覆盖。若 Codex 无法启动，请先退出 Codex，再运行该文件；尚未内置该文件的历史版本只需下载上面的故障救援更新器，无需重新下载安装包。救援更新器同样通过 Squirrel 更新源选择 delta 或 full 包并完成安装。
+从本版本开始，安装包、full 包和 delta 包都包含 `CodexUpdater.exe`。正常安装或更新完成后，它会同步到安装根目录（新目录为 `%LOCALAPPDATA%\Programs\Codex`），并随以后更新自动覆盖。若 Codex 无法启动，请先退出 Codex，再运行该文件；尚未内置该文件的历史版本只需下载上面的故障救援更新器，无需重新下载安装包。救援更新器与应用内更新使用相同的规则：本地基准包完好且残差链完整、总大小小于完整包时只下载残差包，否则下载完整包；残差安装失败时自动改用完整包。下载支持断点续传，并与应用内更新共用 `update-cache` 中的进度；更新完成后清理已安装及更早版本的下载缓存，旧版本目录与应用内更新一样保留 24 小时后自动清理。
 
 ## 本地构建
 
