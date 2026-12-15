@@ -180,9 +180,10 @@ function patchRow(source, node, hoverName) {
     } else {
       // 26.1209 hoists the row menu into a stable callback:
       // `tm=()=>f("row-actions")`, `nW=(0,x.K)(tm)`, `getMenuItems:tG?nW:void 0`.
+      // 26.1212 drops the `(0,...)` wrapper: `nD=eF.K(tv)`.
       const hoisted = code.match(/getMenuItems:([\w$]+)\?([\w$]+):void 0/);
       const escape = (name) => name.replace(/[$]/g, "\\$");
-      const wrapped = hoisted && code.match(new RegExp(`[,;\\s]${escape(hoisted[2])}=\\(0,[\\w$.]+\\)\\(([\\w$]+)\\)`));
+      const wrapped = hoisted && code.match(new RegExp(`[,;\\s]${escape(hoisted[2])}=(?:\\(0,[\\w$.]+\\)|[\\w$]+\\.[\\w$]+)\\(([\\w$]+)\\)`));
       const factory = wrapped && new RegExp(`[(,;\\s]${escape(wrapped[1])}=\\(\\)=>[\\w$]+\\(["\`]row-actions["\`]\\)`);
       if (!factory?.test(code)) throw new Error("native sidebar menu factory changed");
       condition = hoisted[1];

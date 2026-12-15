@@ -150,6 +150,13 @@ test("gates the 26.1209 hoisted menu callback with its own flag", () => {
   assert.throws(() => patchSidebarSource(WEBPACK_1209_SOURCE.replace("W=(0,Stable.K)(tm)", "W=tm")), /menu factory changed/);
 });
 
+test("accepts the 26.1212 stable callback without the (0,...) wrapper", () => {
+  const source = WEBPACK_1209_SOURCE.replace("W=(0,Stable.K)(tm)", "W=Stable.K(tm)");
+  const patched = patchSidebarSource(source);
+  assert.match(patched.code, /deleteAction:G\?\{onSelect:async\(\)=>\(await W\(\)\)/);
+  assert.equal(patchSidebarSource(patched.code).code, patched.code);
+});
+
 test("preserves the 26.1021 disabled and work-mode gates", () => {
   const patched = patchSidebarSource(SOURCE_1021);
   assert.match(patched.code, /deleteAction:!E&&!K\?/);

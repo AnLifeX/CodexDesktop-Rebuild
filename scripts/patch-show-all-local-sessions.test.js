@@ -80,6 +80,7 @@ test("patches webpack host calls and reversed null checks without changing eligi
 for (const [name, transform] of [
   ["reversed null checks", source => source.replaceAll(/([a-z]+)\.hostId==null/g, "null==$1.hostId")],
   ["webpack calls", source => source.replaceAll(/l\(([^)]+)\)/g, "(0,l.isLocal)($1)")],
+  ["26.1212 member calls", source => source.replaceAll(/l\(([^)]+)\)/g, "h.qP($1)")],
 ]) {
   test(`supports ${name} with both legacy root layouts`, () => {
     for (const original of [SOURCE, CURRENT_SOURCE, LATEST_SOURCE]) {

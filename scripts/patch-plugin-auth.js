@@ -1029,6 +1029,8 @@ function collectWebviewAuth(source, ast, topology) {
   return { patches: dedupePatches(patches), already: new Set(already).size };
 }
 
+const STATSIG_GATE_HOOKS = new Set(["hZax:Zj", "hZax:Z"]);
+
 const AVAILABILITY_PROPERTIES_BY_CONTEXT = new Map([
   ["computer_use", ["available"]],
   ["browser_use_external", ["allowed", "available"]],
@@ -1122,7 +1124,8 @@ function collectStatsig(source, ast, comments, topology) {
       if (
         inner.type === "CallExpression" &&
         (inner.callee?.type === "Identifier" ||
-          importedCallIdentity(webpackModules(ast), hook, inner.callee) === "hZax:Zj") &&
+          // 26.1212 renamed the statsig gate hook export from Zj to Z.
+          STATSIG_GATE_HOOKS.has(importedCallIdentity(webpackModules(ast), hook, inner.callee))) &&
         inner.arguments?.length === 1 &&
         /^\d{6,}$/.test(String(getLiteralValue(inner.arguments[0]) ?? ""))
       ) {

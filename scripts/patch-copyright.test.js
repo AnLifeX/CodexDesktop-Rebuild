@@ -30,6 +30,16 @@ test("keeps the legacy copyright property target", () => {
   assert.match(result.code, /copyright:`© OpenAI · Rebuilt by AnLifeX`/);
 });
 
+test("patches the 26.1212 hoisted copyright binding", () => {
+  const source = 'let a="\xa9 OpenAI",b=`<div class="credits">${a}</div>`;panel({copyright:a});';
+  const first = patchCopyrightSource(source);
+  assert.equal(first.status, "patched");
+  assert.equal(first.patches.length, 1);
+  assert.match(first.code, /let a="© OpenAI · Rebuilt by AnLifeX"/);
+  assert.equal(patchCopyrightSource(first.code).status, "already");
+  assert.throws(() => patchCopyrightSource('let a="\xa9 OpenAI";panel({title:a});'), /found 0/);
+});
+
 test("fails closed for missing or ambiguous copyright targets", () => {
   assert.throws(() => patchCopyrightSource("const unrelated='OpenAI'"), /exactly 1.*found 0/i);
   assert.throws(

@@ -18,7 +18,8 @@ const { webpackModules, importedCallIdentity } = require("./webpack-contracts");
 
 const CHATGPT_AUTH = "chatgpt";
 const APIKEY_AUTH = "apikey";
-const SERVICE_ACCESS_DECODER = "eWgO:W6";
+// 26.1212 renamed the decoder export from W6 to W.
+const SERVICE_ACCESS_DECODERS = new Set(["eWgO:W6", "eWgO:W"]);
 const REQUEST_AUTH_MARKER = "/* CodexRebuildFastModeRequestAuth */";
 const MODEL_CAPABILITY_MARKER = "/* CodexRebuildFastModeModelCapabilityOnly */";
 const UNRESTRICTED_MARKERS = new Map([
@@ -320,6 +321,21 @@ function collectServiceTierAccessTargets(ast, source) {
   const accessHelpers = new Set();
   const functions = [];
   walk(ast, (node) => { if (isFunctionNode(node)) functions.push(node); });
+  // 26.1212 hoists the settings auth check into a module-local
+  // `function d(e){return"chatgpt"===e||"personalAccessToken"===e||"amazonBedrock"===e}`.
+  const ownerOf = (node) =>
+    modules.find((module) => module.fn.start < node.start && module.fn.end > node.end);
+  const authHelpers = functions.filter((fn) => {
+    const statement = fn.body.type === "BlockStatement" && fn.body.body.length === 1
+      ? fn.body.body[0] : null;
+    return fn.type === "FunctionDeclaration" && fn.params.length === 1 &&
+      statement?.type === "ReturnStatement" &&
+      exactAuthPair(statement.argument, source, "||", "===", "personalAccessToken", "amazonBedrock") != null;
+  });
+  const callsAuthHelper = (fn, node) =>
+    node.type === "CallExpression" && node.callee.type === "Identifier" &&
+    node.arguments.length === 1 &&
+    authHelpers.some((helper) => helper.id.name === node.callee.name && ownerOf(helper) === ownerOf(fn));
   for (const fn of functions) {
     let settings = false;
     let loading = false;
@@ -332,12 +348,13 @@ function collectServiceTierAccessTargets(ast, source) {
       }
       if (node.type === "LogicalExpression" &&
           exactAuthPair(node, source, "||", "===", "personalAccessToken", "amazonBedrock") != null) auth = true;
+      if (callsAuthHelper(fn, node)) auth = true;
       if (node.type === "ConditionalExpression" && node.alternate.type === "Literal" &&
           node.alternate.value === null && node.consequent.type === "CallExpression" &&
           node.consequent.arguments.length === 1) {
         const identity = node.consequent.callee.type === "Identifier"
           ? node.consequent.callee.name : importedCallIdentity(modules, fn, node.consequent.callee);
-        if (node.consequent.callee.type === "Identifier" || identity === SERVICE_ACCESS_DECODER) helpers.push(identity);
+        if (node.consequent.callee.type === "Identifier" || SERVICE_ACCESS_DECODERS.has(identity)) helpers.push(identity);
       }
     });
     if (!settings || !loading || !auth || helpers.length !== 1) continue;
@@ -360,7 +377,7 @@ function collectServiceTierAccessTargets(ast, source) {
     if (cache.type !== "CallExpression" || memberPropertyName(cache.callee) !== "setData" ||
         memberPropertyName(cache.callee.object) !== "query" || cache.arguments.length !== 3 ||
         decode.type !== "CallExpression" || !(accessHelpers.has(decode.callee.name) ||
-          importedCallIdentity(modules, fn, decode.callee) === SERVICE_ACCESS_DECODER) ||
+          SERVICE_ACCESS_DECODERS.has(importedCallIdentity(modules, fn, decode.callee))) ||
         decode.arguments.length !== 1 ||
         sourceFor(source, decode.arguments[0]) !== sourceFor(source, cache.arguments[2])) continue;
     targets.push({ id: "fast_mode_request_auth_gate", targetStart: fn.start, access: true });

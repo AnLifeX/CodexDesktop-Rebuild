@@ -87,6 +87,17 @@ function collectPatches(ast, source) {
     }
   });
 
+  // 26.1212 hoists the text into `X="© OpenAI"` and passes `copyright:X`
+  // to the macOS panel while the Windows About HTML interpolates `${X}`.
+  for (const declarator of copyrightBindingDeclarators(ast, OLD_COPYRIGHT)) {
+    patches.push({
+      start: declarator.init.start,
+      end: declarator.init.end,
+      replacement: JSON.stringify(NEW_COPYRIGHT),
+      original: source.slice(declarator.init.start, declarator.init.end),
+    });
+  }
+
   // Newer desktop builds render the About window from an inline HTML template
   // instead of setAboutPanelOptions({ copyright: ... }). Keep this target exact
   // so unrelated OpenAI strings are never rewritten.
@@ -103,6 +114,27 @@ function collectPatches(ast, source) {
     }
   }
   return patches;
+}
+
+function copyrightBindingDeclarators(ast, expected) {
+  const names = new Set();
+  walk(ast, (node) => {
+    if (node.type !== "Property") return;
+    const keyName =
+      node.key.type === "Identifier" ? node.key.name : node.key.type === "Literal" ? node.key.value : null;
+    if (keyName === "copyright" && node.value.type === "Identifier") names.add(node.value.name);
+  });
+  const declarators = [];
+  walk(ast, (node) => {
+    if (
+      node.type === "VariableDeclarator" &&
+      node.id.type === "Identifier" &&
+      names.has(node.id.name) &&
+      node.init?.type === "Literal" &&
+      node.init.value === expected
+    ) declarators.push(node);
+  });
+  return declarators;
 }
 
 function countPropertyValues(ast, expected) {
@@ -132,6 +164,7 @@ function patchCopyrightSource(source) {
   const patches = collectPatches(ast, source);
   const alreadyCount =
     countPropertyValues(ast, NEW_COPYRIGHT) +
+    copyrightBindingDeclarators(ast, NEW_COPYRIGHT).length +
     (source.split(NEW_COPYRIGHT_HTML).length - 1);
   if (patches.length + alreadyCount !== 1) {
     throw new Error(

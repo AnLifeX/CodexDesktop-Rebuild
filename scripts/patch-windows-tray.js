@@ -6,6 +6,16 @@ const { SRC_DIR, relPath } = require("./patch-util");
 
 const MARKER = "/* CodexRebuildWindowsTray */";
 
+// <=26.1209: `getGuid(flavor)`; 26.1212+: `guids[flavor]?.trayGuid`.
+function isGuidLookup(node) {
+  if (node?.type === "CallExpression") {
+    return ["Identifier", "FunctionExpression"].includes(node.callee.type);
+  }
+  const member = node?.type === "ChainExpression" ? node.expression : node;
+  return member?.type === "MemberExpression" && !member.computed &&
+    member.property.name === "trayGuid";
+}
+
 function patchWindowsTraySource(source) {
   const ast = parse(source, { ecmaVersion: "latest", sourceType: "module" });
   const targets = [];
@@ -32,7 +42,7 @@ function patchWindowsTraySource(source) {
   const electron = source.slice(target.callee.object.start, target.callee.object.end);
   if (target.arguments.length !== 2 || guid?.type !== "ConditionalExpression" ||
       ![ `process.platform===\`win32\`&&${electron}.app.isPackaged`, `"win32"===process.platform&&${electron}.app.isPackaged` ].includes(source.slice(guid.test.start, guid.test.end)) ||
-      guid.consequent.type !== "CallExpression" || !["Identifier", "FunctionExpression"].includes(guid.consequent.callee.type) ||
+      !isGuidLookup(guid.consequent) ||
       source.slice(guid.alternate.start, guid.alternate.end) !== "void 0") {
     throw new Error("Windows tray GUID argument changed");
   }

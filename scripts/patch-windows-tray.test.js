@@ -12,6 +12,15 @@ test("supports the Webpack inline GUID selector", () => {
   assert.equal(patchWindowsTraySource(result.code).status, "already");
 });
 
+test("supports the 26.1212 optional trayGuid lookup", () => {
+  const source = 'new electron.Tray(icons.defaultIcon,"win32"===process.platform&&electron.app.isPackaged?guids[flavor]?.trayGuid:void 0)';
+  const result = patchWindowsTraySource(source);
+  assert.equal(result.status, "patched");
+  assert.equal(result.code, "new electron.Tray(icons.defaultIcon/* CodexRebuildWindowsTray */)");
+  assert.equal(patchWindowsTraySource(result.code).status, "already");
+  assert.throws(() => patchWindowsTraySource(source.replace("trayGuid", "otherGuid")), /GUID argument/);
+});
+
 test("unsigned Windows tray creation never supplies a path-bound GUID", () => {
   const patched = patchWindowsTraySource(SOURCE);
   assert.equal(patched.status, "patched");
