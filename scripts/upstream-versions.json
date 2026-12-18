@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-15T13:08:25.212Z",
+  "updatedAt": "2026-12-18T03:46:25.954Z",
   "platforms": {
     "macOS-arm64": {
       "version": "26.707.62119",
@@ -10,12 +10,12 @@
       "build": "5211"
     },
     "Windows": {
-      "version": "26.1212.32238",
-      "internalAppVersion": "26.1212.32238",
-      "msixVersion": "26.1212.4238.0",
+      "version": "26.1215.22330",
+      "internalAppVersion": "26.1215.22330",
+      "msixVersion": "26.1215.2850.0",
       "rebuildRevision": 0,
-      "releaseVersion": "26.1212.32238",
-      "packageVersion": "26.1212.32238",
+      "releaseVersion": "26.1215.22330",
+      "packageVersion": "26.1215.22330",
       "build": ""
     }
   }
