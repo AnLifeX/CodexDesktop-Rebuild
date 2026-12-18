@@ -2,7 +2,8 @@ $ErrorActionPreference = 'Stop'
 # End-to-end: a real Squirrel install at 1.0.0 is upgraded to 2.0.0 by the recovery updater
 # through the delta package only; the full 2.0.0 package must never be downloaded.
 $testId = [guid]::NewGuid().ToString('N').Substring(0, 12)
-$packageName = "CodexDelta$testId"
+# Squirrel reads the version from the trailing digits of a package file name, so the id must end in a letter.
+$packageName = "CodexDelta${testId}Fixture"
 $temporary = Join-Path ([IO.Path]::GetTempPath()) "codex-delta-tests-$testId"
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $vendor = Join-Path $PSScriptRoot '..\node_modules\electron-winstaller\vendor'

@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $testId = [guid]::NewGuid().ToString('N')
-$packageName = "CodexFixture$testId"
+# Squirrel reads the version from the trailing digits of a package file name, so the id must end in a letter.
+$packageName = "CodexFixture${testId}Setup"
 $temporary = Join-Path ([IO.Path]::GetTempPath()) "codex-setup-tests-$testId"
 $local = Join-Path $temporary 'local'
 $target = Join-Path $local "Programs\$packageName"
