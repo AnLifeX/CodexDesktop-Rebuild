@@ -102,3 +102,30 @@ test("patches the 26.1120 group layout where thread assignments drop optional ch
   assert.ok(first.code.includes(`${LOCAL_HOST_MARKER}?c:e.hostId,p=u.threadProjectAssignments?.[e.conversationId]`));
   assert.equal(patchProjectGroupSource(first.code).code, first.code);
 });
+
+test("patches the 26.1215 layout where both sites call a host normalization helper", () => {
+  const source = `
+    var h={qP:host=>host==="local"};
+    function w(e,t){return null==e||h.qP(e)?t:e}
+    function group(e,o,u){let s=w(e.hostId,u),g=o.threadProjectAssignments?.[e.conversationId];return s}
+    function roots(threads,t,o,s){let out=[];for(let n of threads){let e=w(n.hostId,t),r=s?.threadProjectAssignments?.[n.conversationId];if(null!=n.summary&&"excluded"===n.cwd)continue;let l=n.cwd;if(!l||e!==t&&!o.has(e))continue;out.push([e,l]);}return out}
+  `;
+  const first = patchProjectGroupSource(source);
+  assert.equal(first.status, "patched");
+  assert.deepEqual(first.counts, { local: 1, root: 1 });
+  assert.equal(patchProjectGroupSource(first.code).code, first.code);
+  const { group, roots } = Function(`${first.code};return {group,roots}`)();
+  const options = { enabledRemoteHostIds: new Set(["remote"]), remoteProjects: [{ hostId: "project" }] };
+  for (const [hostId, expected] of [[null,"primary"],["local","primary"],["old","primary"],["remote","remote"],["project","project"]]) {
+    assert.equal(group({ hostId }, options, "primary"), expected);
+  }
+  const threads = [
+    {hostId:"old",cwd:"history"}, {hostId:"remote",cwd:"remote-root"},
+    {hostId:"old",cwd:"excluded",summary:"skip"}, {hostId:"old",cwd:""},
+  ];
+  assert.deepEqual(roots(threads, "primary", options.enabledRemoteHostIds, options), [["primary","history"],["remote","remote-root"]]);
+  assert.throws(
+    () => patchProjectGroupSource(source.replace("return null==e||h.qP(e)?t:e", "return e??t")),
+    /found 0/i,
+  );
+});

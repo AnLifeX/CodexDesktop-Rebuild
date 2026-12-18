@@ -20,6 +20,20 @@ const ROOT_HOST_PATTERN =
   /let ([A-Za-z_$][\w$]*)=(?=(?:null==)?([A-Za-z_$][\w$]*)\.hostId)(?:\2\.hostId==null|null==\2\.hostId)\|\|([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?|\(0,[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*\))\(\2\.hostId\)\?([A-Za-z_$][\w$]*):\2\.hostId,([A-Za-z_$][\w$]*)=\2\.cwd;if\(!\5\|\|\1!==\4&&!([A-Za-z_$][\w$]*)\.has\(\1\)\)continue;/g;
 const CURRENT_ROOT_HOST_PATTERN =
   /let ([A-Za-z_$][\w$]*)=(?=(?:null==)?([A-Za-z_$][\w$]*)\.hostId)(?:\2\.hostId==null|null==\2\.hostId)\|\|([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?|\(0,[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*\))\(\2\.hostId\)\?([A-Za-z_$][\w$]*):\2\.hostId([^;]*);(if\([^;]+\)continue;)let ([A-Za-z_$][\w$]*)=\2\.cwd;if\(!\7\|\|\1!==\4&&!([A-Za-z_$][\w$]*)\.has\(\1\)\)continue;/g;
+// 26.1215 moved the normalization into a helper: function w(e,t){return null==e||h.qP(e)?t:e}
+const HELPER_LOCAL_HOST_PATTERN =
+  /let ([A-Za-z_$][\w$]*)=([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*)\.hostId,([A-Za-z_$][\w$]*)\),([A-Za-z_$][\w$]*)=([A-Za-z_$][\w$]*)(\??)\.threadProjectAssignments\?\.\[\3\.conversationId\]/g;
+const HELPER_ROOT_HOST_PATTERN =
+  /let ([A-Za-z_$][\w$]*)=([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*)\.hostId,([A-Za-z_$][\w$]*)\)([^;]*);((?:if\([^;]+\)continue;)?)let ([A-Za-z_$][\w$]*)=\3\.cwd;if\(!\7\|\|\1!==\4&&!([A-Za-z_$][\w$]*)\.has\(\1\)\)continue;/g;
+const ROOT_PATTERNS = [ROOT_HOST_PATTERN, CURRENT_ROOT_HOST_PATTERN, HELPER_ROOT_HOST_PATTERN];
+
+// Only accept helpers that map a missing or local host id to the primary host.
+function isHostHelper(source, name) {
+  const helper = name.replace(/\$/g, "\\$");
+  return new RegExp(
+    String.raw`function ${helper}\(([A-Za-z_$][\w$]*),([A-Za-z_$][\w$]*)\)\{return null==\1\|\|[^?;{}]+\(\1\)\?\2:\1\}`,
+  ).test(source);
+}
 
 function countOccurrences(source, needle) {
   return source.split(needle).length - 1;
@@ -28,8 +42,14 @@ function countOccurrences(source, needle) {
 function patchProjectGroupSource(source) {
   const legacyRootMatches = [...source.matchAll(ROOT_HOST_PATTERN)];
   const currentRootMatches = [...source.matchAll(CURRENT_ROOT_HOST_PATTERN)];
-  const rootMatches = [...legacyRootMatches, ...currentRootMatches];
-  const localMatches = [...source.matchAll(LOCAL_HOST_PATTERN)].filter(
+  const helperRootMatches = [...source.matchAll(HELPER_ROOT_HOST_PATTERN)].filter((match) =>
+    isHostHelper(source, match[2]),
+  );
+  const rootMatches = [...legacyRootMatches, ...currentRootMatches, ...helperRootMatches];
+  const helperLocalMatches = [...source.matchAll(HELPER_LOCAL_HOST_PATTERN)].filter((match) =>
+    isHostHelper(source, match[2]),
+  );
+  const localMatches = [...source.matchAll(LOCAL_HOST_PATTERN), ...helperLocalMatches].filter(
     (local) => !rootMatches.some(
       (root) => local.index >= root.index && local.index < root.index + root[0].length,
     ),
@@ -60,7 +80,23 @@ function patchProjectGroupSource(source) {
         `let ${host}=${thread}.hostId==null||${isLocal}(${thread}.hostId)||!${remoteHosts}.has(${thread}.hostId)${ROOT_HOST_MARKER}?${primary}:${thread}.hostId${declarations};${intervening}let ${cwd}=${thread}.cwd;if(!${cwd}||${host}!==${primary}&&!${remoteHosts}.has(${host}))continue;`,
     );
   }
-  if (localMatches.length === 1) {
+  if (helperRootMatches.length === 1) {
+    const [match, host, helper, thread, primary, declarations, intervening, cwd, remoteHosts] =
+      helperRootMatches[0];
+    code = code.replace(
+      match,
+      () =>
+        `let ${host}=!${remoteHosts}.has(${thread}.hostId)${ROOT_HOST_MARKER}?${primary}:${helper}(${thread}.hostId,${primary})${declarations};${intervening}let ${cwd}=${thread}.cwd;if(!${cwd}||${host}!==${primary}&&!${remoteHosts}.has(${host}))continue;`,
+    );
+  }
+  if (localMatches.length === 1 && helperLocalMatches.includes(localMatches[0])) {
+    const [match, host, helper, thread, primary, assignment, options, optional] = localMatches[0];
+    code = code.replace(
+      match,
+      () =>
+        `let ${host}=!(${options}?.enabledRemoteHostIds?.has(${thread}.hostId)||${options}?.remoteProjects?.some(t=>t.hostId===${thread}.hostId))${LOCAL_HOST_MARKER}?${primary}:${helper}(${thread}.hostId,${primary}),${assignment}=${options}${optional}.threadProjectAssignments?.[${thread}.conversationId]`,
+    );
+  } else if (localMatches.length === 1) {
     code = code.replace(LOCAL_HOST_PATTERN, (_match, host, thread, isLocal, primary, assignment, options, optional) =>
       `let ${host}=${thread}.hostId==null||${isLocal}(${thread}.hostId)||!(${options}?.enabledRemoteHostIds?.has(${thread}.hostId)||${options}?.remoteProjects?.some(t=>t.hostId===${thread}.hostId))${LOCAL_HOST_MARKER}?${primary}:${thread}.hostId,${assignment}=${options}${optional}.threadProjectAssignments?.[${thread}.conversationId]`,
     );
@@ -86,16 +122,15 @@ function locatePlatformCandidates(platform) {
     if (
       source.includes("threadProjectAssignments") &&
       (source.includes("enabledRemoteHostIds") || source.includes(LOCAL_HOST_MARKER)) &&
-      (ROOT_HOST_PATTERN.test(source) ||
-        CURRENT_ROOT_HOST_PATTERN.test(source) ||
+      (ROOT_PATTERNS.some((pattern) => {
+        pattern.lastIndex = 0;
+        return pattern.test(source);
+      }) ||
         source.includes(ROOT_HOST_MARKER))
     ) {
-      ROOT_HOST_PATTERN.lastIndex = 0;
-      CURRENT_ROOT_HOST_PATTERN.lastIndex = 0;
       candidates.push({ platform, path: filePath, source });
     }
-    ROOT_HOST_PATTERN.lastIndex = 0;
-    CURRENT_ROOT_HOST_PATTERN.lastIndex = 0;
+    for (const pattern of ROOT_PATTERNS) pattern.lastIndex = 0;
   }
   return candidates;
 }
