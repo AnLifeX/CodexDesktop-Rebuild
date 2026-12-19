@@ -1,7 +1,7 @@
 {
   "name": "codex-rebuild",
   "productName": "Codex",
-  "version": "26.1215.22330",
+  "version": "26.1215.41732",
   "description": "Codex Electron App - Cross-platform Build",
   "homepage": "https://github.com/anlifex/CodexDesktop-Rebuild",
   "repository": {
@@ -86,9 +86,9 @@
   "optionalDependencies": {
     "@openai/codex": "0.179.0-alpha.5.1"
   },
-  "codexRebuildOfficialVersion": "26.1215.22330",
+  "codexRebuildOfficialVersion": "26.1215.41732",
   "codexRebuildRevision": 0,
-  "codexRebuildReleaseVersion": "26.1215.22330",
-  "codexRebuildPackageVersion": "26.1215.22330",
-  "codexRebuildWindowsMsixVersion": "26.1215.2850.0"
+  "codexRebuildReleaseVersion": "26.1215.41732",
+  "codexRebuildPackageVersion": "26.1215.41732",
+  "codexRebuildWindowsMsixVersion": "26.1215.5372.0"
 }
