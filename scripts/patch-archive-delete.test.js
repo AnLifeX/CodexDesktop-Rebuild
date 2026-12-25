@@ -868,6 +868,27 @@ test("recognizes the 26.1201 selection-based archive deletion as native", () => 
   assert.equal(patchDataControlsSource(plan.dataControls.code).status, "native");
 });
 
+test("resolves the 26.1218 selection deletion helper through its exporting module", () => {
+  const source = "export const __webpack_modules__={" +
+    "helpers:(function(e,t,n){n.d(t,{g:()=>other,u:()=>remove});function other(){}" +
+    "async function remove(e,t){let n=await e.runtime.deleteArchivedThreads(e.hostId,t);return e.handleThreadDeletion(n.deletedThreadIds),n}})," +
+    "manager:(function(e,t,n){var ok=n(\"helpers\");class Manager{deleteArchivedConversations(e){return ok.u({hostId:this.hostId,runtime:this.runtime,handleThreadDeletion:this.handleThreadDeletion.bind(this)},e)}}})};";
+  assert.equal(patchAppMainSource(source).mode, "native-api");
+  for (const [from, to] of [
+    ["ok.u(", "ok.g("],
+    ["ok.u(", "ok.missing("],
+    ['n("helpers")', 'n("absent")'],
+    ["n.deletedThreadIds", "n.threadIds"],
+    ["e.hostId,t", "e.hostId"],
+  ]) {
+    assert.ok(source.includes(from));
+    assert.throws(
+      () => patchAppMainSource(source.replace(from, to)),
+      /native archive manager API evidence is detached or structurally malformed/i,
+    );
+  }
+});
+
 test("rejects 26.1201 selection deletion that is malformed or not wired to a mutation", () => {
   assert.throws(
     () => patchAppMainSource(SELECTION_NATIVE_APP_MAIN.replace("n.deletedThreadIds", "n.threadIds")),

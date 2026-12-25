@@ -31,6 +31,18 @@ test("real webpack service access roles span chunks and remain idempotent", () =
   assert.throws(() => planFastModePlatform({ platform: "win", candidates: [{ ...candidates[0], source: candidates[0].source.replace('"eWgO"', '"wrongDecoder"') }, candidates[1]] }), /required role plan failed/);
 });
 
+test("26.1218 module ids for the access decoder and statsig hook are recognized", () => {
+  const candidates = ["fast-settings", "fast-request"].map((name) => ({
+    path: `webview/assets/async/${name}.js`, fileName: `${name}.js`,
+    source: fixture(name).replace('"eWgO"', '"AxrN"').replace("r.W6)", "r.W)"),
+  }));
+  assert.ok(candidates.every(({ source }) => source.includes('"AxrN"') && source.includes("(0,r.W)(")));
+  assert.equal(planFastModePlatform({ platform: "win", candidates }).writes.length, 2);
+  const hooks = fixture("plugin-hooks").replace('"hZax"', '"WSBH"').replaceAll("h.Zj)", "h.Z)");
+  assert.ok(hooks.includes('"WSBH"') && !hooks.includes("h.Zj"));
+  assert.equal(patchPluginWebviewSource(hooks).counts.statsig.patchable, 3);
+});
+
 test("real webpack plugin hooks include the inline computer auth helper", () => {
   const source = fixture("plugin-hooks");
   const result = patchPluginWebviewSource(source);
@@ -40,6 +52,18 @@ test("real webpack plugin hooks include the inline computer auth helper", () => 
   assert.equal(patchPluginWebviewSource(result.code).code, result.code);
   assert.throws(() => patchPluginWebviewSource(source.replaceAll("n.d(t,", "n.d(unrelated,")), /exported function/);
   assert.throws(() => patchPluginWebviewSource(source.replace('"hZax"', '"wrongGate"')), /expected exactly 1 gate/);
+});
+
+test("exported onboarding task helpers do not shadow the computer use hook", () => {
+  const source = fixture("plugin-hooks");
+  const helpers = 'tasks(e,t,n){function J(e){if("computer_use"===e)return null}n.d(t,{C:()=>J},{$:function(e){return"computer_use"===e.selectedTask}})}';
+  const bundled = source.replace("__webpack_modules__={", "__webpack_modules__={" + helpers + ",");
+  const result = patchPluginWebviewSource(bundled);
+  assert.deepEqual(result.counts, patchPluginWebviewSource(source).counts);
+  assert.ok(result.code.includes(helpers));
+  // A second real lookup is still ambiguous.
+  const rival = helpers.replace("if(", 'use({featureName:"computer_use"});if(');
+  assert.throws(() => patchPluginWebviewSource(bundled.replace(helpers, rival)), /expected exactly 1 exported function, found 2/);
 });
 
 test("current webpack direct function exports preserve plugin hook topology", () => {

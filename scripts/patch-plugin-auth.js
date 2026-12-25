@@ -819,9 +819,14 @@ function collectWebviewHookTopology(ast) {
 
   const hooks = new Map();
   for (const context of FEATURE_CONTEXTS) {
-    const candidates = hooksByContext
+    let candidates = hooksByContext
       .get(context)
       .filter((candidate) => exportedFunctions.has(candidate));
+    // 26.1218 bundles onboarding helpers that compare task ids with the same literal
+    // (`"computer_use"===e`); only the availability hook looks it up as a feature name.
+    if (candidates.length > 1) {
+      candidates = candidates.filter((candidate) => looksUpFeature(candidate, context));
+    }
     if (candidates.length !== 1) {
       throw new Error(
         `plugin webview hook ${context} expected exactly 1 exported function, found ${candidates.length}`,
@@ -1029,7 +1034,8 @@ function collectWebviewAuth(source, ast, topology) {
   return { patches: dedupePatches(patches), already: new Set(already).size };
 }
 
-const STATSIG_GATE_HOOKS = new Set(["hZax:Zj", "hZax:Z"]);
+// 26.1212 renamed the statsig gate hook export from Zj to Z; 26.1218 re-hashed the module id.
+const STATSIG_GATE_HOOKS = new Set(["hZax:Zj", "hZax:Z", "WSBH:Z"]);
 
 const AVAILABILITY_PROPERTIES_BY_CONTEXT = new Map([
   ["computer_use", ["available"]],
@@ -1044,6 +1050,18 @@ function featureContextsInFunction(node) {
     if (FEATURE_CONTEXTS.has(value)) contexts.add(value);
   });
   return [...contexts];
+}
+
+function looksUpFeature(node, context) {
+  let found = false;
+  walkOwnFunction(node, (inner) => {
+    if (
+      inner.type === "Property" &&
+      pluginPropertyName(inner) === "featureName" &&
+      getLiteralValue(inner.value) === context
+    ) found = true;
+  });
+  return found;
 }
 
 function collectAvailability(source, ast, topology) {
@@ -1124,7 +1142,6 @@ function collectStatsig(source, ast, comments, topology) {
       if (
         inner.type === "CallExpression" &&
         (inner.callee?.type === "Identifier" ||
-          // 26.1212 renamed the statsig gate hook export from Zj to Z.
           STATSIG_GATE_HOOKS.has(importedCallIdentity(webpackModules(ast), hook, inner.callee))) &&
         inner.arguments?.length === 1 &&
         /^\d{6,}$/.test(String(getLiteralValue(inner.arguments[0]) ?? ""))

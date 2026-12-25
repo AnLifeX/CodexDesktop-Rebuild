@@ -18,8 +18,8 @@ const { webpackModules, importedCallIdentity } = require("./webpack-contracts");
 
 const CHATGPT_AUTH = "chatgpt";
 const APIKEY_AUTH = "apikey";
-// 26.1212 renamed the decoder export from W6 to W.
-const SERVICE_ACCESS_DECODERS = new Set(["eWgO:W6", "eWgO:W"]);
+// 26.1212 renamed the decoder export from W6 to W; 26.1218 re-hashed the module id.
+const SERVICE_ACCESS_DECODERS = new Set(["eWgO:W6", "eWgO:W", "AxrN:W"]);
 const REQUEST_AUTH_MARKER = "/* CodexRebuildFastModeRequestAuth */";
 const MODEL_CAPABILITY_MARKER = "/* CodexRebuildFastModeModelCapabilityOnly */";
 const UNRESTRICTED_MARKERS = new Map([

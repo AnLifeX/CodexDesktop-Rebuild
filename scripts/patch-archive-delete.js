@@ -24,7 +24,7 @@ const {
 
 // ─── Layer 1: app-main route injection ──────────────────────────
 
-const { webpackModules } = require("./webpack-contracts");
+const { webpackModules, importedCallFunction } = require("./webpack-contracts");
 
 function patchAppMain(bundles) {
   let patched = 0;
@@ -966,7 +966,8 @@ function nativeArchiveRuntimeManagerHelperIsValid(ast, helperName) {
 //     let n=await e.runtime.deleteArchivedThreads(e.hostId,t);
 //     return e.handleThreadDeletion(n.deletedThreadIds),n
 //   }({hostId:this.hostId,runtime:this.runtime,handleThreadDeletion:this.handleThreadDeletion.bind(this)},e)}
-function nativeArchiveSelectionManagerMethodIsValid(method) {
+// 26.1218 moved that helper into another module: `return ok.u({hostId:...},e)`.
+function nativeArchiveSelectionManagerMethodIsValid(ast, method) {
   const fn = method?.value;
   if (
     method?.type !== "MethodDefinition" ||
@@ -978,10 +979,12 @@ function nativeArchiveSelectionManagerMethodIsValid(method) {
     fn.body.body[0].type !== "ReturnStatement"
   ) return false;
   const call = fn.body.body[0].argument;
-  const helper = call?.callee;
+  if (call?.type !== "CallExpression") return false;
+  const helper = call.callee.type === "FunctionExpression"
+    ? call.callee
+    : importedCallFunction(webpackModules(ast), fn, call.callee);
   if (
-    call?.type !== "CallExpression" ||
-    helper?.type !== "FunctionExpression" ||
+    !["FunctionExpression", "FunctionDeclaration"].includes(helper?.type) ||
     helper.async !== true ||
     helper.params.length !== 2 ||
     helper.params.some((param) => param.type !== "Identifier") ||
@@ -1055,7 +1058,7 @@ function nativeArchiveManagerEvidence(ast) {
     );
     if (selection.length > 0) {
       relevantMethods.push(...selection);
-      if (selection.length === 1 && nativeArchiveSelectionManagerMethodIsValid(selection[0])) candidates.push(node);
+      if (selection.length === 1 && nativeArchiveSelectionManagerMethodIsValid(ast, selection[0])) candidates.push(node);
       return;
     }
     const single = node.body.filter(

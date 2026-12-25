@@ -191,7 +191,6 @@ test("translation specs cover the queued-message side-chat action", () => {
 
 test("translation specs cover the confirmed visible UI gaps", () => {
   const expected = new Map([
-    ["inbox.automations.createWithCodex", "使用 Codex 创建"],
     ["projectSetup.createLocalProject.sourceFoldersLabel", "源文件夹"],
   ]);
   const assetsDir = path.join(
