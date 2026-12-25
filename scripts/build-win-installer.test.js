@@ -66,7 +66,9 @@ test("stamps the recovery updater with the public release version", () => {
   assert.deepEqual({ ...recoveryUpdaterVersion("26.1209.41427-r2") }, { informational: "26.1209.41427-r2", file: "26.1209.41427.2" });
   assert.deepEqual({ ...recoveryUpdaterVersion("26.1215.10000") }, { informational: "26.1215.10000", file: "26.1215.10000.0" });
   assert.throws(() => recoveryUpdaterVersion("26.1209.41428-rebuild0002"), /X\.Y\.Z/);
-  assert.throws(() => recoveryUpdaterVersion("26.1209.70000"), /X\.Y\.Z/);
+  assert.deepEqual({ ...recoveryUpdaterVersion("26.1215.71434") }, { informational: "26.1215.71434", file: "26.1215.65535.0" });
+  assert.deepEqual({ ...recoveryUpdaterVersion("26.1215.71434-r1") }, { informational: "26.1215.71434-r1", file: "26.1215.65535.1" });
+  assert.throws(() => recoveryUpdaterVersion("26.70000.1"), /X\.Y\.Z/);
   assert.ok(source.includes('recoveryUpdaterVersion(\n    JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json")')
     || source.includes('recoveryUpdaterVersion(\r\n    JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json")'),
     "the recovery updater must be stamped from the release package.json");

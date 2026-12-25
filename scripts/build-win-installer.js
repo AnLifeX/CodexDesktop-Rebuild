@@ -480,14 +480,16 @@ function buildRecoveryUpdater(appDirectory) {
 }
 
 // "26.1209.41427-r2" -> informational "26.1209.41427-r2", numeric file version "26.1209.41427.2".
+// Win32 file version fields are 16-bit but upstream build numbers are not (26.1215.71434), so an
+// oversized build saturates there; the informational version always keeps the exact release.
 function recoveryUpdaterVersion(releaseVersion) {
   const match = String(releaseVersion || "").match(/^(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?$/);
-  if (!match || match.slice(1, 5).some((part) => part != null && Number(part) > 65535)) {
+  if (!match || [match[1], match[2], match[4]].some((part) => part != null && Number(part) > 65535)) {
     throw new Error(`Recovery updater needs an X.Y.Z or X.Y.Z-rN release version, got: ${releaseVersion}`);
   }
   return {
     informational: match[0],
-    file: [match[1], match[2], match[3], match[4] || "0"].join("."),
+    file: [match[1], match[2], Math.min(Number(match[3]), 65535), match[4] || "0"].join("."),
   };
 }
 
